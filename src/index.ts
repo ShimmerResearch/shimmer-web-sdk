@@ -785,6 +785,7 @@ export type {
   ExgPreset,
   ExgResolution,
   ExgApplyInput,
+  ExgApplyBoard,
   ExgApplyResult,
   ApplicableExgPreset,
   ExgChipIndex,

@@ -58,14 +58,27 @@ describe('decodeExgRegisters', () => {
     expect(c2.ch1.inputSelection.value).toBe(1); // shorted
     expect(c2.ch2.powerDown.value).toBe(1);
     expect(c2.ch2.inputSelection.value).toBe(1);
+    // The driver's setExGGainSetting sets all four channels, chip 2's too (0xE1).
+    expect(c2.ch1.gain.gain).toBe(12);
+    expect(c2.ch2.gain.gain).toBe(12);
   });
 
-  it('decodes the test-signal reference bank (both channels = test signal)', () => {
+  it('decodes the test-signal reference bank (both channels = test signal, gain 1)', () => {
     const d = decodeExgRegisters(u8(EXG_PRESET_ARRAYS['test-signal'].exg1));
     expect(d.testSignal.enabled.value).toBe(1);
     expect(d.testSignal.frequency).toEqual({ value: 1, label: '1 kHz Square Wave' });
     expect(d.ch1.inputSelection.value).toBe(5);
     expect(d.ch2.inputSelection.value).toBe(5);
+    expect(d.ch1.gain.gain).toBe(1);
+    expect(d.ch2.gain.gain).toBe(1);
+  });
+
+  it('decodes the custom reference bank (gain 4, CH1 normal, CH2 RLDIN-to-neg)', () => {
+    const d = decodeExgRegisters(u8(EXG_PRESET_ARRAYS.custom.exg1));
+    expect(d.ch1.gain.gain).toBe(4);
+    expect(d.ch1.inputSelection.value).toBe(0);
+    expect(d.ch2.gain.gain).toBe(4);
+    expect(d.ch2.inputSelection.value).toBe(7);
   });
 
   it('decodes the respiration chip-2 reference bank (mod+demod on, phase 112.5°@32kHz)', () => {

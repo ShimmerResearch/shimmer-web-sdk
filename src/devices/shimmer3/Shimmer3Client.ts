@@ -1322,6 +1322,9 @@ export class Shimmer3Client extends BaseShimmerClient {
         enabledSensors: this.enabledSensors,
         samplingRateHz: this.samplingRateHz,
         hardwareVersion: this.deviceVersion?.hardwareVersion,
+        // Decides chip 1's oscillator-clock bit the Java way when the board has
+        // been read; without it the bit the device already holds is kept.
+        expansionBoard: this.expansionBoard,
       },
       preset,
       resolution,

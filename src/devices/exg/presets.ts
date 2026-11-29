@@ -2,9 +2,10 @@
  * ADS1292R (EXG) preset detection and resolution derivation.
  *
  * Pure port of the Java oracle:
- *   - preset register arrays : SensorEXG.setDefault... / setEXG... (the commented
- *     reference byte arrays in SensorEXG.java:1782-1783 ECG, 1813-1814 EMG,
- *     1845-1846 test, 1872-1873 respiration, 1921-1922 custom)
+ *   - preset register arrays : what the driver writes when an ExG sensor is
+ *     enabled on a Shimmer3 or Shimmer3R — ShimmerObject's own preset setters
+ *     (setDefaultECGConfiguration and the rest), NOT the commented-out byte
+ *     arrays above SensorEXG's setters. See {@link EXG_PRESET_ARRAYS}.
  *   - preset detection       : SensorEXG.isEXGUsingDefault*
  *     (SensorEXG.java:2680-2763), invoked in the order
  *     Respiration → ECG → EMG → TestSignal → Custom
@@ -23,36 +24,62 @@ export type ExgPreset = 'ecg' | 'emg' | 'test-signal' | 'respiration' | 'custom'
 export type ExgResolution = '16bit' | '24bit';
 
 /**
- * Canonical per-chip register arrays for each preset, verbatim from the Java
- * oracle's reference byte arrays (SensorEXG.java, decimal values). The register
+ * Canonical per-chip register arrays for each preset: the bytes the Java driver
+ * writes when the preset's sensor is enabled, as decimal values. The register
  * bytes are identical for the 16-bit and 24-bit variants of a preset — only the
  * sensor bitmap differs (see {@link exgResolutionFromSensors}).
+ *
+ * WHERE THEY COME FROM. Enabling a sensor runs
+ * `ShimmerDevice.setSensorEnabledStateCommon` → `setDefaultConfigForSensor`,
+ * which `ShimmerObject` overrides (ShimmerObject.java:6250, Shimmer-Java-Android-API
+ * master a29481fe) and never hands an ExG sensor on to `SensorEXG`. ShimmerObject
+ * has its own copy of each preset setter, and each one sets all four channel gains
+ * at once with `setExGGainSetting(int)` (:7946):
+ *   - ECG, respiration, custom: GAIN_4 (:7415, :7516, :7570)
+ *   - EMG: GAIN_12 (:7449) — chip 2's powered-down channels included
+ *   - test signal: GAIN_1 (:7483)
+ * ShimmerObject's custom setter also leaves the CH1 input selection commented out
+ * (:7572), so CH1 stays at normal input and only CH2 is RLDIN-to-negative.
+ *
+ * The `//`-commented byte arrays above SensorEXG's setters (SensorEXG.java:1782,
+ * 1813, 1845, 1872, 1921) are NOT what the driver writes: they carry gain 6 for
+ * the test signal and custom presets, gain 6 on EMG's chip 2, and an
+ * RLDIN-to-negative CH2 on respiration's chip 2. This SDK copied them until
+ * DEV-1607.
+ *
+ * Each array is the driver's output for a board whose chip clocks are separate
+ * (a Shimmer3 on an SR47-3 ExG board) at a sampling rate in the 500 SPS bucket,
+ * such as 256 Hz: byte0's data-rate bits are 2 and chip 1's oscillator-clock bit
+ * is clear. `applyExgPreset` (apply.ts) rewrites both from the real sampling rate and
+ * board, as the driver's `setDefaultExgCommon` does (:7602). The driver's output
+ * at every sampling rate, on six boards, is pinned in
+ * tests/fixtures/java_exg_presets.txt.
  */
 export const EXG_PRESET_ARRAYS = Object.freeze({
-  /** SensorEXG.java:1782-1783 */
+  /** ShimmerObject.setDefaultECGConfiguration (:7401): gain 4, chip 2 CH2 RLDIN-to-negative. */
   ecg: {
     exg1: Object.freeze([2, 160, 16, 64, 64, 45, 0, 0, 2, 3]),
     exg2: Object.freeze([2, 160, 16, 64, 71, 0, 0, 0, 2, 1]),
   },
-  /** SensorEXG.java:1813-1814 */
+  /** ShimmerObject.setDefaultEMGConfiguration (:7435): gain 12, chip 2 powered down and shorted. */
   emg: {
     exg1: Object.freeze([2, 160, 16, 105, 96, 32, 0, 0, 2, 3]),
-    exg2: Object.freeze([2, 160, 16, 129, 129, 0, 0, 0, 2, 1]),
+    exg2: Object.freeze([2, 160, 16, 225, 225, 0, 0, 0, 2, 1]),
   },
-  /** SensorEXG.java:1845 */
+  /** ShimmerObject.setEXGTestSignal (:7471): gain 1, 1 kHz square-wave test signal on all four channels. */
   'test-signal': {
-    exg1: Object.freeze([2, 163, 16, 5, 5, 0, 0, 0, 2, 1]),
-    exg2: Object.freeze([2, 163, 16, 5, 5, 0, 0, 0, 2, 1]),
+    exg1: Object.freeze([2, 163, 16, 21, 21, 0, 0, 0, 2, 1]),
+    exg2: Object.freeze([2, 163, 16, 21, 21, 0, 0, 0, 2, 1]),
   },
-  /** SensorEXG.java:1872-1873 */
+  /** ShimmerObject.setDefaultRespirationConfiguration (:7502): gain 4, chip 2 modulation + demodulation on. */
   respiration: {
     exg1: Object.freeze([2, 160, 16, 64, 64, 32, 0, 0, 2, 3]),
-    exg2: Object.freeze([2, 160, 16, 64, 71, 0, 0, 0, 234, 1]),
+    exg2: Object.freeze([2, 160, 16, 64, 64, 0, 0, 0, 234, 1]),
   },
-  /** SensorEXG.java:1921-1922 */
+  /** ShimmerObject.setEXGCustom (:7555): gain 4, CH2 RLDIN-to-negative on both chips, test signal on. */
   custom: {
-    exg1: Object.freeze([2, 163, 16, 7, 7, 0, 0, 0, 2, 1]),
-    exg2: Object.freeze([2, 163, 16, 7, 7, 0, 0, 0, 2, 1]),
+    exg1: Object.freeze([2, 163, 16, 64, 71, 0, 0, 0, 2, 1]),
+    exg2: Object.freeze([2, 163, 16, 64, 71, 0, 0, 0, 2, 1]),
   },
 } as const);
 
