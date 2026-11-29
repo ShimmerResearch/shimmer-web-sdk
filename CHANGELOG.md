@@ -134,7 +134,7 @@ This project follows [Semantic Versioning](https://semver.org/).
     - The algorithm ran at 21 Hz with the heart rate in bpm (59-108 bpm, the unit lying on the desk).
     - The algorithm's shortfall from 25 Hz is the firmware's own loss of id-8 blocks in the USB stream, which DEV-1610 found on v2.01.005 too.
     - With Algorithm Hub unticked, the console's write asked first, naming the empty PPG.
-  - **`shimmer-host-core`** edits the same configuration (DEV-1381) and seeds only WHRM for the hub, with report mode 0 reserved. The port is recorded on DEV-1134. It has no algorithm-hub decoder, so the tenths fix is owed only once it gains one.
+  - **`shimmer-host-core`** edits the same configuration (DEV-1381). It is brought into line in shimmer-host-core #155 (C ABI 26): the report-mode and AEC defaults, report mode 0 as an option, and the PPG/hub rule and check. It has no algorithm-hub decoder, so the tenths fix is owed only once it gains one.
   - Version 0.5.29, for vendoring into the Verisense Device Console (0.5.28 is DEV-1607's, in its own pull request). A release is meant to follow.
 
 - **`SmartDockClient` sends a refused or unanswered Base6/Base15 command again** (DEV-1550). It sent a command twice at most, sent it again only on a timeout, and failed at once on an `E`. On 24 Nov 2026 a Base6 answered most slot changes with an `E` within 20 ms, and left others unanswered, through a power cycle; sent again every 2 s, each got through within 6 tries. Its firmware keeps only the last UART byte received (smartdock-firmware `CBase6/main.c`, `USCI_A0_ISR`), so a byte that arrives while its main loop is busy is lost.
