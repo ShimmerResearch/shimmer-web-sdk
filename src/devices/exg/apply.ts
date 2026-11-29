@@ -9,11 +9,16 @@
  * desktop performs when a preset tile is clicked.
  *
  * Java oracle:
- *   - preset setters        : SensorEXG.setDefaultECGConfiguration (:1781),
- *     setDefaultEMGConfiguration (:1812), setEXGTestSignal (:1844),
- *     setDefaultRespirationConfiguration (:1871). Each calls clearExgConfig()
- *     then setExgChannelBitsPerMode(sensorId) then a series of named field
- *     writes then setDefaultExgCommon(samplingRate).
+ *   - preset setters        : ShimmerObject's own copies, which are what runs
+ *     when a Shimmer3 or Shimmer3R sensor is enabled (ShimmerObject overrides
+ *     setDefaultConfigForSensor, ShimmerObject.java:6250 at master a29481fe):
+ *     setDefaultECGConfiguration (:7401), setDefaultEMGConfiguration (:7435),
+ *     setEXGTestSignal (:7471), setDefaultRespirationConfiguration (:7502).
+ *     Each calls clearExgConfig(), then setExgChannelBitsPerMode(sensorId), then
+ *     setExGGainSetting(gain) for all four channels (:7946), then a series of
+ *     named field writes, then setDefaultExgCommon(samplingRate) (:7602).
+ *     SensorEXG's setters of the same names set no gain for the test signal or
+ *     custom presets, and are not reached on these devices.
  *   - resolution↔bitmap     : SensorEXG.setExgChannelBitsPerMode (:2150-2183) +
  *     updateEnabledSensorsFromExgResolution (:2108-2148). Resolution is NOT a
  *     register field — it lives only in the sensor bitmap.
@@ -22,17 +27,21 @@
  *     chips (setEXGRateSetting, :2468-2471) from the device sampling rate.
  *   - oscillator clock      : setDefaultExgCommon sets CHIP1 REG2 oscillator-
  *     clock-connection ON when the chip clocks are joined
- *     (ShimmerVerObject.isSupportedExgChipClocksJoined, :712-723).
+ *     (ShimmerVerObject.isSupportedExgChipClocksJoined, :717-728).
  *   - conflict clearing     : ShimmerDevice.sensorMapConflictCheckandCorrect
  *     (:2497-2512) disables every sensor in a sensor's conflict list; EXG's
  *     conflict list is SensorEXG.sDRefEcg etc. (:332-344).
  */
 
+import type { ShimmerSrBoard } from '../identity.js';
 import { EXG_BANK_LENGTH, applyExgMustBeBits } from './registers.js';
 import { EXG_PRESET_ARRAYS, type ExgResolution } from './presets.js';
 
 /** HW_ID codes (ShimmerVerDetails.HW_ID) — matches infomem/layout.ts HW_ID. */
+const HW_ID_SHIMMER_3 = 3;
 const HW_ID_SHIMMER_3R = 10;
+/** HW_ID_SR_CODES.EXP_BRD_EXG_UNIFIED (ShimmerVerDetails.java:124): the SR47 ExG board. */
+const SR_EXG_UNIFIED = 47;
 
 // Sensor-bitmap resolution masks (ConfigByteLayoutShimmer3, == SensorBitmapShimmer3).
 const MASK_EXG1_24BIT = 0x000010;
@@ -104,15 +113,30 @@ export function exgRateSettingFromFreq(freq: number): number {
   return 2; // > 8 kHz → 500 Hz (SensorEXG.java:2801-2802)
 }
 
-/** Whether the two ADS1292R chip clocks are joined for this hardware. */
-function isExgChipClocksJoined(hardwareVersion: number | undefined): boolean {
-  // ShimmerVerObject.isSupportedExgChipClocksJoined (:712-723): true for
-  // Shimmer3R with the EXG-unified board (the only EXG board on 3R), and for
-  // Shimmer4-SDK / Shimmer3 EXG-unified rev>=4. Only the 3R case is determinable
-  // from the hardware version alone (no expansion-board rev in the docked
-  // context), so classic Shimmer3 preserves whatever bit the device already had
-  // (see applyExgPreset) rather than forcing it off.
-  return hardwareVersion === HW_ID_SHIMMER_3R;
+/**
+ * Whether the two ADS1292R chip clocks are joined: true or false, or null when
+ * it cannot be told from what the caller supplied.
+ *
+ * ShimmerVerObject.isSupportedExgChipClocksJoined (:717-728) is true for a
+ * Shimmer3 on the ExG-unified board (SR47) at revision 4 or later, for a
+ * Shimmer3R on the ExG-unified board, and for the Shimmer4 SDK (not a device
+ * this SDK drives). With the board known, that rule is applied as written.
+ * Without it, a Shimmer3R is taken to be on SR47 (its only ExG board), and a
+ * classic Shimmer3 is null: the caller keeps whatever bit the device's banks
+ * already hold (see applyExgPreset step 7) rather than guessing the revision.
+ */
+function isExgChipClocksJoined(
+  hardwareVersion: number | undefined,
+  board: ExgApplyBoard | null | undefined,
+): boolean | null {
+  if (board) {
+    if (hardwareVersion === HW_ID_SHIMMER_3) {
+      return board.boardId === SR_EXG_UNIFIED && board.boardRev >= 4;
+    }
+    if (hardwareVersion === HW_ID_SHIMMER_3R) return board.boardId === SR_EXG_UNIFIED;
+  }
+  if (hardwareVersion === HW_ID_SHIMMER_3R) return true;
+  return null;
 }
 
 /** Byte0 REG1 data-rate field is the low 3 bits. */
@@ -136,7 +160,18 @@ export interface ExgApplyInput {
   samplingRateHz: number;
   /** HW_ID (3 = Shimmer3, 10 = Shimmer3R). Drives the joined-clock bit. */
   hardwareVersion?: number;
+  /**
+   * The expansion board's SR identity (`SR47-4-0` is boardId 47, boardRev 4),
+   * when the host knows it. With it, chip 1's oscillator-clock bit follows the
+   * Java rule exactly. Without it, a classic Shimmer3 keeps the bit its banks
+   * already hold, because whether its chips share a clock depends on the board
+   * revision (SR47-3 and earlier do not).
+   */
+  expansionBoard?: ExgApplyBoard | null;
 }
+
+/** The part of a board's SR identity {@link applyExgPreset} reads. */
+export type ExgApplyBoard = Pick<ShimmerSrBoard, 'boardId' | 'boardRev'>;
 
 /** The banks + bitmap {@link applyExgPreset} produces, ready to fold into a config. */
 export interface ExgApplyResult {
@@ -184,12 +219,14 @@ export function clearExgResolutionFlags(enabledSensors: number): number {
  *     only, every other preset is both chips (setExgChannelBitsPerMode,
  *     :2162-2182). Respiration is NOT forced to 24-bit: it honours the chosen
  *     resolution on both chips, exactly like ECG.
- *  5. Takes the preset register arrays (identical for 16- and 24-bit — the
- *     resolution lives only in the bitmap, see step 4).
+ *  5. Takes the preset register arrays, {@link EXG_PRESET_ARRAYS} (identical for
+ *     16- and 24-bit — the resolution lives only in the bitmap, see step 4).
  *  6. Rewrites REG1 data-rate on both chips from {@link ExgApplyInput.samplingRateHz}
- *     (setDefaultExgCommon → setExGRateFromFreq, :2003 / :2784).
- *  7. Sets the CHIP1 oscillator-clock-connection bit when the hardware joins the
- *     chip clocks (:2000-2002); otherwise preserves the device's existing bit.
+ *     (setDefaultExgCommon → setExGRateFromFreq, ShimmerObject.java:7606 / :8374).
+ *  7. Sets the CHIP1 oscillator-clock-connection bit when the chip clocks are
+ *     joined and clears it when they are not (:7603-7605). When that cannot be
+ *     told — a classic Shimmer3 without {@link ExgApplyInput.expansionBoard} — it
+ *     keeps the device's existing bit.
  *  8. Re-applies the mandatory must-be bits.
  *
  * @throws RangeError when either input bank is not exactly 10 bytes.
@@ -257,11 +294,14 @@ export function applyExgPreset(
   exg2[0] = (exg2[0] & ~REG1_DATA_RATE_MASK) | rate;
 
   // (7) Oscillator-clock-connection bit (CHIP1 only).
-  if (isExgChipClocksJoined(input.hardwareVersion)) {
+  const joined = isExgChipClocksJoined(input.hardwareVersion, input.expansionBoard);
+  if (joined === true) {
     exg1[1] |= REG2_OSC_CLOCK_BIT;
+  } else if (joined === false) {
+    exg1[1] &= ~REG2_OSC_CLOCK_BIT;
   } else {
     // Preserve whatever the device already had (correct for a Shimmer3 whose
-    // EXG-unified board rev>=4 joins clocks — undetectable from HW id alone).
+    // EXG-unified board rev>=4 joins clocks — undetectable without the board).
     exg1[1] = (exg1[1] & ~REG2_OSC_CLOCK_BIT) | (input.exg1[1] & REG2_OSC_CLOCK_BIT);
   }
 

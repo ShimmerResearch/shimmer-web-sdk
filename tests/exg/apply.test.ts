@@ -61,17 +61,21 @@ describe('exgRateSettingFromFreq (SensorEXG.setExGRateFromFreq, :2784-2806)', ()
   });
 });
 
-describe('applyExgPreset — golden vectors (Java preset arrays + rate/clock coupling)', () => {
-  it('ECG @500 Hz on Shimmer3 reproduces the Java reference arrays', () => {
+describe('applyExgPreset — golden vectors (Java driver output + rate/clock coupling)', () => {
+  // The literals below are the Java driver's output at a rate in the 500 SPS
+  // bucket on a board whose chip clocks are separate (java_exg_presets.txt,
+  // shimmer3_exg_rev3 at divider 128). java-presets.test.ts checks every row.
+  it('ECG @500 Hz on Shimmer3 reproduces the Java driver output', () => {
     const r = applyExgPreset(freshInput(500, HW3), 'ecg', '24bit');
-    // byte0 rate = 2 (500 Hz) = the reference default; Shimmer3 fresh → osc bit off.
+    // byte0 rate = 2 (500 Hz); Shimmer3 fresh → osc bit off.
+    expect([...r.exg1]).toEqual([2, 0xa0, 0x10, 0x40, 0x40, 0x2d, 0, 0, 2, 3]);
+    expect([...r.exg2]).toEqual([2, 0xa0, 0x10, 0x40, 0x47, 0, 0, 0, 2, 1]);
     expect([...r.exg1]).toEqual([...EXG_PRESET_ARRAYS.ecg.exg1]);
     expect([...r.exg2]).toEqual([...EXG_PRESET_ARRAYS.ecg.exg2]);
   });
 
   it('ECG @500 Hz on Shimmer3R sets the joined oscillator-clock bit on chip 1', () => {
     const r = applyExgPreset(freshInput(500, HW3R), 'ecg', '24bit');
-    // Matches the hardcoded 3R ECG arrays (Shimmer3RClient.ts:504-508):
     // chip1 byte1 0xA0 -> 0xA8 (oscillator clock joined), chip2 unchanged.
     expect([...r.exg1]).toEqual([2, 0xa8, 16, 64, 64, 45, 0, 0, 2, 3]);
     expect([...r.exg2]).toEqual([2, 0xa0, 16, 64, 71, 0, 0, 0, 2, 1]);
@@ -83,22 +87,40 @@ describe('applyExgPreset — golden vectors (Java preset arrays + rate/clock cou
     expect(r.exg2[0] & 0x07).toBe(4);
   });
 
-  it('EMG @500 Hz reproduces the Java reference arrays (chip-1-only preset)', () => {
+  it('EMG @500 Hz reproduces the Java driver output (chip-1-only preset)', () => {
     const r = applyExgPreset(freshInput(500, HW3), 'emg', '16bit');
-    expect([...r.exg1]).toEqual([...EXG_PRESET_ARRAYS.emg.exg1]);
-    expect([...r.exg2]).toEqual([...EXG_PRESET_ARRAYS.emg.exg2]);
+    // Gain 12 on all four channels; chip 2 powered down (0x80) and shorted (1): 0xE1.
+    expect([...r.exg1]).toEqual([2, 0xa0, 0x10, 0x69, 0x60, 0x20, 0, 0, 2, 3]);
+    expect([...r.exg2]).toEqual([2, 0xa0, 0x10, 0xe1, 0xe1, 0, 0, 0, 2, 1]);
   });
 
-  it('Test signal @500 Hz reproduces the Java reference arrays', () => {
+  it('Test signal @500 Hz reproduces the Java driver output (gain 1)', () => {
     const r = applyExgPreset(freshInput(500, HW3), 'test-signal', '16bit');
-    expect([...r.exg1]).toEqual([...EXG_PRESET_ARRAYS['test-signal'].exg1]);
-    expect([...r.exg2]).toEqual([...EXG_PRESET_ARRAYS['test-signal'].exg2]);
+    // ShimmerObject.setEXGTestSignal sets GAIN_1: CHnSET 0x15, not the commented array's 0x05.
+    expect([...r.exg1]).toEqual([2, 0xa3, 0x10, 0x15, 0x15, 0, 0, 0, 2, 1]);
+    expect([...r.exg2]).toEqual([2, 0xa3, 0x10, 0x15, 0x15, 0, 0, 0, 2, 1]);
   });
 
-  it('Respiration @500 Hz reproduces the Java reference arrays', () => {
+  it('Respiration @500 Hz reproduces the Java driver output', () => {
     const r = applyExgPreset(freshInput(500, HW3), 'respiration', '24bit');
-    expect([...r.exg1]).toEqual([...EXG_PRESET_ARRAYS.respiration.exg1]);
-    expect([...r.exg2]).toEqual([...EXG_PRESET_ARRAYS.respiration.exg2]);
+    // Chip 2 CH2 is at normal input (0x40); the commented array had 0x47.
+    expect([...r.exg1]).toEqual([2, 0xa0, 0x10, 0x40, 0x40, 0x20, 0, 0, 2, 3]);
+    expect([...r.exg2]).toEqual([2, 0xa0, 0x10, 0x40, 0x40, 0, 0, 0, 0xea, 1]);
+  });
+
+  it('on a Shimmer3 whose board is known, sets or clears the oscillator-clock bit as Java does', () => {
+    // isSupportedExgChipClocksJoined: SR47 rev >= 4 joins the clocks, SR47-3 and other boards do not.
+    const held = u8([2, 0xa8, 16, 0, 0, 0, 0, 0, 2, 1]);
+    const clear = u8([2, 0xa0, 16, 0, 0, 0, 0, 0, 2, 1]);
+    const apply = (exg1: Uint8Array, boardId: number, boardRev: number) =>
+      applyExgPreset(
+        { ...freshInput(500, HW3), exg1, expansionBoard: { boardId, boardRev } },
+        'ecg',
+        '24bit',
+      ).exg1[1] & 0x08;
+    expect(apply(clear, 47, 4)).toBe(0x08);
+    expect(apply(held, 47, 3)).toBe(0);
+    expect(apply(held, 37, 2)).toBe(0);
   });
 
   it('produces identical register bytes for 16-bit and 24-bit (resolution is bitmap-only)', () => {
