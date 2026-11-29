@@ -2576,10 +2576,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         parsed.revHwMajor,
         parsed.revHwMinor,
       );
-      // On 2nd-gen hardware the raw PPG (id 4) is the 6-channel MAX86176 block
-      // drained from the hub, not the 1st-gen named-channel layout.
+      // On 2nd-gen hardware the raw PPG (id 4) is the MAX86176's green/IR/red
+      // counts drained from the hub, not the 1st-gen named-channel layout.
       this.ppg.setHubMode(this._isSecondGenerationHw);
     }
+    // The hub PPG block's layout and rate depend on the firmware: from 2.2.0 it
+    // carries a count and only the enabled channels, and may run at 200 Hz
+    // (DEV-1593, DEV-1612). Null, read as older firmware, when none is reported.
+    this.ppg.setFirmwareVersion(this.getReportedFirmwareVersion());
 
     if (erased) {
       this.emit('productionConfigErased', { raw: new Uint8Array(prod) });

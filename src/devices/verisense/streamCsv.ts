@@ -54,6 +54,7 @@ import {
   type CsvTableWriter,
 } from '../../core/csvRecorder.js';
 import { ensureDirectoryPath } from './protocolDataFlow.js';
+import { VERISENSE_HUB_PPG_CHANNELS, type VerisenseHubPpgLedCounts } from './hubPpg.js';
 import type { StreamPacket } from './VerisenseTypes.js';
 
 /** One data column of a Verisense stream file. */
@@ -135,6 +136,18 @@ function field(s: AnySample, ...path: string[]): unknown {
   let v: unknown = s;
   for (const p of path) v = (v as Record<string, unknown> | null | undefined)?.[p];
   return v;
+}
+
+/**
+ * A hub PPG sample's counts by channel: its `ledCounts`, or, for a sample that
+ * carries only the older `[green, IR, red]` `leds` triple, those three named.
+ */
+function hubLedCounts(s: AnySample): VerisenseHubPpgLedCounts | null {
+  const named = s?.ledCounts as VerisenseHubPpgLedCounts | undefined;
+  if (named && typeof named === 'object') return named;
+  const leds = s?.leds as readonly number[] | undefined;
+  if (Array.isArray(leds)) return { GREEN: leds[0], IR: leds[1], RED: leds[2] };
+  return null;
 }
 
 function layout(
@@ -260,18 +273,21 @@ export function verisenseStreamCsvLayout(
     }
 
     case '4': {
-      // SensorPPG. 2nd gen (hub) sends three raw LED counts in the order
-      // [green, IR, red]; 1st gen sends named channels, only the enabled ones.
-      if (Array.isArray(first?.leds)) {
-        const names = ['GREEN', 'IR', 'RED'];
+      // SensorPPG. 2nd gen (hub) sends raw LED counts named in `ledCounts`:
+      // green, IR and red before firmware 2.2.0, only the enabled ones from it
+      // (DEV-1593). A column per channel present, by name, so a block without
+      // green never puts IR under PPG_GREEN. 1st gen sends named channels, only
+      // the enabled ones.
+      const hubCounts = hubLedCounts(first);
+      if (hubCounts) {
         return layout(
           key,
           'PPG',
           sensorId,
-          names.map((n, i) => ({
-            header: `PPG_${n}`,
+          VERISENSE_HUB_PPG_CHANNELS.filter((ch) => hubCounts[ch] !== undefined).map((ch) => ({
+            header: `PPG_${ch}`,
             unit: 'counts',
-            get: (s) => (s?.leds as number[] | undefined)?.[i],
+            get: (s) => hubLedCounts(s)?.[ch],
           })),
         );
       }

@@ -1430,6 +1430,22 @@ export { SensorLSM6DSV } from './devices/verisense/sensors/SensorLSM6DSV.js';
 export type { LSM6DSVSample } from './devices/verisense/sensors/SensorLSM6DSV.js';
 export { SensorPPG } from './devices/verisense/sensors/SensorPPG.js';
 export type { PPGSample, PPGChannelSample } from './devices/verisense/sensors/SensorPPG.js';
+export {
+  VERISENSE_HUB_PPG_CHANNELS,
+  VERISENSE_HUB_PPG_CHANNEL_BITS,
+  VERISENSE_HUB_PPG_CHANNELS_MIN_FW,
+  VERISENSE_HUB_PPG_RATE_HZ,
+  VERISENSE_HUB_PPG_FAST_RATE_HZ,
+  VERISENSE_HUB_PPG_FAST_MIN_PPG_SR,
+  supportsVerisenseHubPpgChannels,
+  verisenseHubPpgChannels,
+  verisenseHubPpgBlockChannels,
+  verisenseHubPpgRateHz,
+} from './devices/verisense/hubPpg.js';
+export type {
+  VerisenseHubPpgChannel,
+  VerisenseHubPpgLedCounts,
+} from './devices/verisense/hubPpg.js';
 export { SensorVD6283 } from './devices/verisense/sensors/SensorVD6283.js';
 export type { VD6283Sample } from './devices/verisense/sensors/SensorVD6283.js';
 export { SensorMAX32674 } from './devices/verisense/sensors/SensorMAX32674.js';
