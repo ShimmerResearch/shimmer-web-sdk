@@ -2396,6 +2396,11 @@ export const VERISENSE_PPG_ENABLE_KEYS: readonly string[] = [
  * On those boards the MAX86176 is wired to the hub, and up to v2.01.005 the hub
  * measures nothing unless its algorithm runs: a PPG channel enabled on its own,
  * or with the algorithm in report mode 0, streams no samples at all.
+ *
+ * The fix runs the hub's algorithm for every PPG start, never hands the hub
+ * report mode 0, and turns AEC on whenever PPG runs. So on that firmware PPG
+ * needs no Algorithm Hub tick, and report mode 0 or AEC off with PPG on no
+ * longer leave the hub silent or saturated ({@link checkVerisenseAlgorithmHubConfig}).
  */
 export const VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW: VerisenseFirmwareVersion | null = null;
 
@@ -2465,6 +2470,9 @@ export function checkVerisenseAlgorithmHubConfig(
   ctx: {
     hardware?: VerisenseHardwareRevisionSource | null;
     firmware?: Partial<VerisenseFirmwareVersion> | null;
+    /** As for {@link verisensePpgNeedsAlgorithmHub}; defaults to
+     * {@link VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW}. */
+    fixedFrom?: VerisenseFirmwareVersion | null;
   } = {},
 ): VerisenseAlgorithmHubConfigIssue[] {
   const issues: VerisenseAlgorithmHubConfigIssue[] = [];
@@ -2475,8 +2483,14 @@ export function checkVerisenseAlgorithmHubConfig(
 
   const hubOn = opBit(op, 'ALGO_HUB_EN');
   const ppgOn = VERISENSE_PPG_ENABLE_KEYS.some((k) => opBit(op, k));
+  const fixedFrom =
+    ctx.fixedFrom === undefined ? VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW : ctx.fixedFrom;
+  // Firmware with the DEV-1610 fix: it never hands the hub report mode 0, and
+  // turns AEC on whenever PPG runs.
+  const fixedFirmware =
+    !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
 
-  if (ppgOn && !hubOn && verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware)) {
+  if (ppgOn && !hubOn && verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware, fixedFrom)) {
     issues.push({
       code: 'ppg-without-algorithm-hub',
       message:
@@ -2484,7 +2498,7 @@ export function checkVerisenseAlgorithmHubConfig(
         'algorithm runs. Turn on Algorithm Hub as well.',
     });
   }
-  if (hubOn && opFieldValue(op, 'ALGO_REPORT_MODE') === 0) {
+  if (hubOn && !fixedFirmware && opFieldValue(op, 'ALGO_REPORT_MODE') === 0) {
     issues.push({
       code: 'algorithm-report-mode-off',
       message:
@@ -2492,10 +2506,9 @@ export function checkVerisenseAlgorithmHubConfig(
         'heart rate and no PPG. Set Algo Report Mode to Basic.',
     });
   }
-  // HARDWARE-VERIFY: saturation was seen on an SR68-10 (v2.01.005) with the
-  // Raw op mode, where the AEC loop does not run (every value 0xB7FFFF). WHRM
-  // with AEC off is taken to do the same and has not been run.
-  if (hubOn && opFieldValue(op, 'ALGO_AEC_ENABLE') === 0) {
+  // Run on an SR68-10 with v2.01.005 (DEV-1610, 29 Nov 2026): WHRM with AEC
+  // off read 0xB7FFFF on every PPG sample, and the heart rate stuck at 60.0.
+  if (hubOn && !(fixedFirmware && ppgOn) && opFieldValue(op, 'ALGO_AEC_ENABLE') === 0) {
     issues.push({
       code: 'algorithm-aec-off',
       message:

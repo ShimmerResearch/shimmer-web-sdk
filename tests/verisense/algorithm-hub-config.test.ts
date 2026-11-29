@@ -223,6 +223,30 @@ describe('checkVerisenseAlgorithmHubConfig', () => {
     );
   });
 
+  it('stays quiet about what a fixed firmware handles itself (DEV-1610)', () => {
+    const fixed = { major: 2, minor: 1, internal: 6 };
+    const op = createBlankVerisenseOperationalConfig();
+    setEnable(op, 'PPG_GREEN_EN', true);
+    setEnable(op, 'ALGO_HUB_EN', true);
+    write(op, 'ALGO_OP_MODE', 1); // report mode 0, AEC off
+    // The fixed release: report mode 0 is never sent, AEC is on with PPG.
+    expect(codes(op, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([]);
+    // Before it, both still apply.
+    expect(codes(op, { hardware: SR68_10, firmware: V2_01_005, fixedFrom: fixed })).toEqual([
+      'algorithm-report-mode-off',
+      'algorithm-aec-off',
+    ]);
+    // Without PPG, nothing turns AEC on for the algorithm.
+    setEnable(op, 'PPG_GREEN_EN', false);
+    expect(codes(op, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([
+      'algorithm-aec-off',
+    ]);
+    // And PPG alone needs no hub there.
+    const ppgOnly = createBlankVerisenseOperationalConfig();
+    setEnable(ppgOnly, 'PPG_RED_EN', true);
+    expect(codes(ppgOnly, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([]);
+  });
+
   it('returns nothing for an empty or short config', () => {
     expect(checkVerisenseAlgorithmHubConfig(null)).toEqual([]);
     expect(checkVerisenseAlgorithmHubConfig(new Uint8Array(10))).toEqual([]);
