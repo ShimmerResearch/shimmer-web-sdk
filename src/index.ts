@@ -1437,10 +1437,13 @@ export {
   VERISENSE_HUB_PPG_RATE_HZ,
   VERISENSE_HUB_PPG_FAST_RATE_HZ,
   VERISENSE_HUB_PPG_FAST_MIN_PPG_SR,
+  VERISENSE_HUB_PPG_FULL_SCALE,
+  VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
   verisenseHubPpgRateHz,
+  verisenseHubPpgLegacyColumns,
 } from './devices/verisense/hubPpg.js';
 export type {
   VerisenseHubPpgChannel,

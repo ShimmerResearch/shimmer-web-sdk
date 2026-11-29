@@ -273,11 +273,13 @@ export function verisenseStreamCsvLayout(
     }
 
     case '4': {
-      // SensorPPG. 2nd gen (hub) sends raw LED counts named in `ledCounts`:
-      // green, IR and red before firmware 2.2.0, only the enabled ones from it
-      // (DEV-1593). A column per channel present, by name, so a block without
-      // green never puts IR under PPG_GREEN. 1st gen sends named channels, only
-      // the enabled ones.
+      // SensorPPG. 2nd gen (hub) sends LED counts named in `ledCounts`: all
+      // three raw words before firmware 2.2.0, only the enabled ones from it,
+      // signed (DEV-1593, DEV-1619). A column per channel present, by name, so
+      // a block without green never puts IR under PPG_GREEN. Before 2.2.0 the
+      // IR and red columns hold what the firmware sent under those names (see
+      // VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING). 1st gen sends named
+      // channels, only the enabled ones.
       const hubCounts = hubLedCounts(first);
       if (hubCounts) {
         return layout(

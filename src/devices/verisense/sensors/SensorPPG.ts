@@ -1,8 +1,9 @@
 import { SensorBase } from './SensorBase.js';
-import { normalizeOperationalConfig, u24le } from '../protocol.js';
+import { i24le, normalizeOperationalConfig, u24le } from '../protocol.js';
 import { OP_IDX } from '../constants.js';
 import { formatVerisenseFirmwareVersion, type VerisenseFirmwareVersion } from '../protocolUtils.js';
 import {
+  VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
   verisenseHubPpgRateHz,
@@ -22,11 +23,12 @@ export interface PPGSample {
   GREEN?: PPGChannelSample;
   BLUE?: PPGChannelSample;
   /**
-   * 2nd-generation hub PPG: the 3 raw MAX86176 LED channel counts (24-bit), in
-   * the order [green, IR, red] (LED1=green, LED2=IR, LED3=red per the board's LED
-   * driver wiring). The MAX86176 is reached only via the MAX32674 algorithm hub
-   * and measures these 3 LEDs on photodiode PD1 (its PD2 copies are not
-   * forwarded).
+   * 2nd-generation hub PPG: the 3 MAX86176 counts in the order [green, IR, red].
+   * The MAX86176 is reached only via the MAX32674 algorithm hub. From firmware
+   * 2.2.0 they are the true green, IR and red on photodiode PD1, signed 24-bit.
+   * Before 2.2.0 they are raw unsigned FIFO words, and only green is what it is
+   * named: "IR" is green on PD3 and "red" is IR on PD2 with the FIFO tag in its
+   * top bits (DEV-1619, {@link VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING}).
    *
    * Present only when the block carries all three channels: always before
    * firmware 2.2.0, and from 2.2.0 only when all three are enabled. Read
@@ -34,9 +36,10 @@ export interface PPGSample {
    */
   leds?: [number, number, number];
   /**
-   * 2nd-generation hub PPG: the raw count (24-bit) of each channel the block
-   * carries, by name. From firmware 2.2.0 those are the enabled channels only;
-   * before it, all three. Set on every hub sample.
+   * 2nd-generation hub PPG: the count of each channel the block carries, by
+   * name. From firmware 2.2.0 those are the enabled channels only, as signed
+   * 24-bit values; before it, all three raw unsigned words, with the caveat on
+   * {@link leds}. Set on every hub sample.
    */
   ledCounts?: VerisenseHubPpgLedCounts;
 }
@@ -58,11 +61,12 @@ export class SensorPPG extends SensorBase {
   blue = false;
 
   /**
-   * 2nd-gen hub mode: PPG arrives via the MAX32674 hub as raw MAX86176 LED
-   * counts (green, IR, red; u24 each). Which of the three a block carries, and
-   * whether it starts with a sample count, depend on the firmware: see
-   * `hubPpg.ts`. Set from the connected device's hardware generation (see
-   * VerisenseClient). When false, the 1st-gen named-channel layout is used.
+   * 2nd-gen hub mode: PPG arrives via the MAX32674 hub as MAX86176 LED counts
+   * (green, IR, red; 24 bits each). Which of the three a block carries, whether
+   * it starts with a sample count, and what the values are depend on the
+   * firmware: see `hubPpg.ts`. Set from the connected device's hardware
+   * generation (see VerisenseClient). When false, the 1st-gen named-channel
+   * layout is used.
    */
   hubMode = false;
 
@@ -78,6 +82,20 @@ export class SensorPPG extends SensorBase {
 
   /** Why the last such hub PPG block failed, or null if none has. */
   lastHubBlockError: string | null = null;
+
+  /**
+   * Called with {@link VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING} the first time
+   * a hub PPG block from firmware before 2.2.0 is decoded after
+   * {@link setFirmwareVersion}, so once per connection. VerisenseClient passes
+   * it to `onStatus`.
+   */
+  onLegacyHubColumns: ((warning: string) => void) | null = null;
+
+  /**
+   * True once a hub PPG block from firmware before 2.2.0, whose "IR" and "red"
+   * are not IR and red, has been decoded since {@link setFirmwareVersion}.
+   */
+  legacyHubColumnsSeen = false;
 
   /** The operational config last applied, or null before the first. */
   private opConfig: Uint8Array | null = null;
@@ -108,7 +126,11 @@ export class SensorPPG extends SensorBase {
     this.updateSamplingRate();
   }
 
-  /** Set the firmware the device reported (null when unknown). See {@link firmwareVersion}. */
+  /**
+   * Set the firmware the device reported (null when unknown). See
+   * {@link firmwareVersion}. Re-arms the legacy-columns warning, so a host is
+   * told once per connection.
+   */
   setFirmwareVersion(fw: Partial<VerisenseFirmwareVersion> | null | undefined): void {
     this.firmwareVersion = fw
       ? {
@@ -117,6 +139,7 @@ export class SensorPPG extends SensorBase {
           internal: Number(fw.internal) || 0,
         }
       : null;
+    this.legacyHubColumnsSeen = false;
     this.updateSamplingRate();
   }
 
@@ -145,23 +168,29 @@ export class SensorPPG extends SensorBase {
 
   /**
    * 2nd-gen hub PPG block. From firmware 2.2.0: `[count:u8]` then `count`
-   * samples of the enabled channels only (green, IR, red order, u24 LE each).
-   * Before it: N samples x 9 bytes (green, IR, red), no count, N from the
-   * length. Values are raw 24-bit counts and are not masked.
+   * samples of the enabled channels only (green, IR, red order), each a signed
+   * 24-bit LE value (DEV-1619). Before it: N samples x 9 bytes, no count, N
+   * from the length, decoded as unsigned words exactly as they always were,
+   * with a warning (see {@link onLegacyHubColumns}).
    *
    * A block the configuration cannot account for is counted in
    * {@link hubBlockErrors}: one with no channel enabled yields no samples, and
    * one whose count does not match its length yields the whole samples it
    * holds, up to the count.
    *
-   * HARDWARE-VERIFY: the 2.2.0 layout has not yet been decoded from a Pulse+
-   * running that firmware.
+   * HARDWARE-VERIFY: the 2.2.0 layout and its signed values have not yet been
+   * decoded from a Pulse+ running that firmware.
    */
   private parseHubPayload(bytes: Uint8Array): PPGSample[] {
     const channels = this.hubChannels;
 
     if (!supportsVerisenseHubPpgChannels(this.firmwareVersion)) {
-      return this.decodeHubSamples(bytes, 0, Math.floor(bytes.length / 9), channels);
+      const out = this.decodeHubSamples(bytes, 0, Math.floor(bytes.length / 9), channels, u24le);
+      if (out.length && !this.legacyHubColumnsSeen) {
+        this.legacyHubColumnsSeen = true;
+        this.onLegacyHubColumns?.(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING);
+      }
+      return out;
     }
 
     const fw = formatVerisenseFirmwareVersion(this.firmwareVersion);
@@ -188,7 +217,7 @@ export class SensorPPG extends SensorBase {
       );
     }
     const whole = Math.floor((bytes.length - 1) / bytesPerSample);
-    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels);
+    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels, i24le);
   }
 
   private decodeHubSamples(
@@ -196,6 +225,7 @@ export class SensorPPG extends SensorBase {
     start: number,
     n: number,
     channels: readonly VerisenseHubPpgChannel[],
+    read: (bytes: Uint8Array, off: number) => number,
   ): PPGSample[] {
     const bytesPerSample = channels.length * 3;
     const out: PPGSample[] = [];
@@ -203,7 +233,7 @@ export class SensorPPG extends SensorBase {
       const base = start + i * bytesPerSample;
       const ledCounts: VerisenseHubPpgLedCounts = {};
       channels.forEach((ch, k) => {
-        ledCounts[ch] = u24le(bytes, base + 3 * k);
+        ledCounts[ch] = read(bytes, base + 3 * k);
       });
       const sample: PPGSample = { ledCounts };
       const { GREEN, IR, RED } = ledCounts;

@@ -3,9 +3,12 @@ import { SensorPPG } from '../../src/devices/verisense/sensors/SensorPPG.js';
 import {
   VERISENSE_HUB_PPG_CHANNELS,
   VERISENSE_HUB_PPG_CHANNELS_MIN_FW,
+  VERISENSE_HUB_PPG_FULL_SCALE,
+  VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
   verisenseHubPpgChannels,
+  verisenseHubPpgLegacyColumns,
   verisenseHubPpgRateHz,
   type VerisenseHubPpgChannel,
 } from '../../src/devices/verisense/hubPpg.js';
@@ -28,12 +31,14 @@ import {
 import { LoopbackTransport } from '../../src/core/transport/LoopbackTransport.js';
 import * as sdk from '../../src/index.js';
 
-// DEV-1593 and DEV-1612: the second-generation (hub) PPG block, sensor id 4.
-// From firmware 2.2.0 it is [count:u8] then count samples of only the enabled
-// channels of green, IR, red; before it, N x 9 bytes of all three. The rate is
-// 25 Hz, or 200 Hz from 2.2.0 with PPG_SR >= 2, never the 1st-gen
-// PPG_SR / SMP_AVE rule.
+// DEV-1593, DEV-1619 and DEV-1612: the second-generation (hub) PPG block,
+// sensor id 4. From firmware 2.2.0 it is [count:u8] then count samples of only
+// the enabled channels of green, IR, red, each a signed 24-bit value; before
+// it, N x 9 bytes of three unsigned words whose "IR" and "red" are not IR and
+// red. The rate is 25 Hz, or 200 Hz from 2.2.0 with PPG_SR >= 2, never the
+// 1st-gen PPG_SR / SMP_AVE rule.
 
+/** Little-endian 24-bit bytes of a value, signed or not. */
 const u24 = (v: number): number[] => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
 
 const FW_2_2_0 = { major: 2, minor: 2, internal: 0 };
@@ -74,9 +79,9 @@ const SUBSETS: VerisenseHubPpgChannel[][] = [
   ['GREEN', 'IR', 'RED'],
 ];
 
-/** A distinct value per channel and sample, with the top nibble set. */
+/** A distinct value per channel and sample, in the signed 20-bit range; IR negative. */
 const value = (ch: VerisenseHubPpgChannel, i: number): number =>
-  ({ GREEN: 0x100000, IR: 0x200000, RED: 0xf00000 })[ch] + 0x1000 * i + 0x11;
+  ({ GREEN: 0x012345, IR: -0x054321, RED: 0x07fff0 })[ch] + 3 * i;
 
 describe('hub PPG helpers', () => {
   it('2.2.0 is the first firmware with the count and the enabled channels only', () => {
@@ -136,6 +141,11 @@ describe('hub PPG helpers', () => {
     expect(sdk.verisenseHubPpgBlockChannels).toBe(verisenseHubPpgBlockChannels);
     expect(sdk.supportsVerisenseHubPpgChannels).toBe(supportsVerisenseHubPpgChannels);
     expect(sdk.VERISENSE_HUB_PPG_CHANNELS).toEqual(['GREEN', 'IR', 'RED']);
+    expect(sdk.verisenseHubPpgLegacyColumns).toBe(verisenseHubPpgLegacyColumns);
+    expect(sdk.VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING).toBe(
+      VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
+    );
+    expect(sdk.VERISENSE_HUB_PPG_FULL_SCALE).toBe(524287);
   });
 });
 
@@ -208,11 +218,31 @@ describe('SensorPPG hub block from firmware 2.2.0', () => {
     expect(old[0].ledCounts!.GREEN).toBe(0x111101);
   });
 
-  it("keeps red's top nibble: values are not masked", () => {
-    const [sample] = hubSensor(FW_2_2_0, ['RED']).parsePayload(
-      Uint8Array.from([1, ...u24(0xfedcba)]),
+  it('values are signed 24-bit (DEV-1619): the spec vectors', () => {
+    const s = hubSensor(FW_2_2_0, ['RED']);
+    const read = (b: number[]) => s.parsePayload(Uint8Array.from([1, ...b]))[0].ledCounts!.RED;
+    expect(read([0xff, 0xff, 0xff])).toBe(-1);
+    expect(read([0xff, 0xff, 0x07])).toBe(524287); // full scale
+    expect(read([0x00, 0x00, 0xf8])).toBe(-524288);
+    expect(read([0x00, 0x00, 0x00])).toBe(0);
+    expect(read([0x00, 0x00, 0x80])).toBe(-0x800000); // bit 23 alone is the sign
+  });
+
+  it('exposure/ALC overflow reads full scale, 0x07FFFF', () => {
+    expect(VERISENSE_HUB_PPG_FULL_SCALE).toBe(0x07ffff);
+    const [sample] = hubSensor(FW_2_2_0).parsePayload(
+      Uint8Array.from([1, ...u24(0x07ffff), ...u24(0x07ffff), ...u24(0x07ffff)]),
     );
-    expect(sample.ledCounts).toEqual({ RED: 0xfedcba });
+    expect(sample.leds).toEqual([524287, 524287, 524287]);
+  });
+
+  it('gives no legacy-columns warning', () => {
+    const s = hubSensor(FW_2_2_0);
+    const warnings: string[] = [];
+    s.onLegacyHubColumns = (w) => warnings.push(w);
+    s.parsePayload(Uint8Array.from([1, ...u24(1), ...u24(2), ...u24(3)]));
+    expect(warnings).toEqual([]);
+    expect(s.legacyHubColumnsSeen).toBe(false);
   });
 
   it('a block with no channel enabled is an error, and yields nothing', () => {
@@ -284,10 +314,72 @@ describe('SensorPPG hub block before firmware 2.2.0', () => {
     expect(s.hubBlockErrors).toBe(0);
   });
 
-  it('unknown firmware is read as older', () => {
+  it('keeps the values unsigned and unmasked, as before (DEV-1619)', () => {
+    // A bench-like frame: "red" is IR on PD2 with the FIFO tag 1 in its top
+    // nibble, and the overflow code is 0xB7FFFF. Neither is reinterpreted.
+    const s = hubSensor(FW_2_1_5);
+    const [sample] = s.parsePayload(
+      Uint8Array.from([...u24(0x0f1234), ...u24(0xb7ffff), ...u24(0x16abcd)]),
+    );
+    expect(sample.leds).toEqual([0x0f1234, 0xb7ffff, 0x16abcd]);
+    expect(sample.ledCounts!.IR).toBe(12058623);
+    expect(sample.ledCounts!.RED).toBe(1485773);
+  });
+
+  it('warns once per firmware report that "IR" and "red" are not IR and red', () => {
+    const s = hubSensor(FW_2_1_5);
+    const warnings: string[] = [];
+    s.onLegacyHubColumns = (w) => warnings.push(w);
+    const block = Uint8Array.from([...u24(1), ...u24(2), ...u24(3)]);
+
+    expect(s.parsePayload(new Uint8Array(0))).toEqual([]); // nothing decoded: no warning
+    expect(warnings).toEqual([]);
+    expect(s.legacyHubColumnsSeen).toBe(false);
+
+    s.parsePayload(block);
+    s.parsePayload(block);
+    expect(warnings).toEqual([VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING]);
+    expect(s.legacyHubColumnsSeen).toBe(true);
+
+    // A new connection reports the firmware again, and re-arms it.
+    s.setFirmwareVersion(FW_2_1_5);
+    expect(s.legacyHubColumnsSeen).toBe(false);
+    s.parsePayload(block);
+    expect(warnings).toHaveLength(2);
+  });
+
+  it('the warning names what each column holds', () => {
+    expect(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING).toMatch(/2\.2\.0/);
+    expect(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING).toMatch(/"IR" is green/);
+    expect(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING).toMatch(/"red" is IR/);
+    expect(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING).toMatch(/red is not\s+recorded/);
+  });
+
+  it('verisenseHubPpgLegacyColumns: before 2.2.0, unknown counting as before', () => {
+    expect(verisenseHubPpgLegacyColumns(FW_2_1_5)).toBe(true);
+    expect(verisenseHubPpgLegacyColumns({ major: 2, minor: 1, internal: 999 })).toBe(true);
+    expect(verisenseHubPpgLegacyColumns(null)).toBe(true);
+    expect(verisenseHubPpgLegacyColumns(undefined)).toBe(true);
+    expect(verisenseHubPpgLegacyColumns(FW_2_2_0)).toBe(false);
+    expect(verisenseHubPpgLegacyColumns({ major: 3, minor: 0, internal: 0 })).toBe(false);
+  });
+
+  it('unknown firmware is read as older, and warned about', () => {
     const s = hubSensor(null, ['IR']);
+    const warnings: string[] = [];
+    s.onLegacyHubColumns = (w) => warnings.push(w);
     const out = s.parsePayload(Uint8Array.from([...u24(1), ...u24(2), ...u24(3)]));
     expect(out.map((x) => x.leds)).toEqual([[1, 2, 3]]);
+    expect(warnings).toEqual([VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING]);
+  });
+
+  it('a 1st-gen decoder never warns', () => {
+    const s = new SensorPPG();
+    const warnings: string[] = [];
+    s.onLegacyHubColumns = (w) => warnings.push(w);
+    s.setChannels({ RED: true });
+    expect(s.parsePayload(Uint8Array.from(u24(5)))).toHaveLength(1);
+    expect(warnings).toEqual([]);
   });
 });
 
@@ -407,9 +499,11 @@ describe('VerisenseBleDevice hub PPG on firmware 2.2.0', () => {
     expect(v.ppg.samplingRateHz).toBe(200);
 
     const packets: StreamPacket[] = [];
+    const statuses: string[] = [];
     v.on<StreamPacket>('streamPacket', (p) => packets.push(p));
+    v.onStatus = (msg) => statuses.push(msg);
     await v.startStreaming();
-    t.notify(ppgFrame(32768, [2, ...u24(0x0a), ...u24(0x1b), ...u24(0x0c), ...u24(0x1d)]));
+    t.notify(ppgFrame(32768, [2, ...u24(0x0a), ...u24(-0x1b), ...u24(0x0c), ...u24(0x07ffff)]));
 
     expect(packets).toHaveLength(1);
     const decoded = packets[0].decoded as Array<{
@@ -418,16 +512,33 @@ describe('VerisenseBleDevice hub PPG on firmware 2.2.0', () => {
       timestamps: { tsMillis: number };
     }>;
     expect(decoded.map((d) => d.ledCounts)).toEqual([
-      { IR: 0x0a, RED: 0x1b },
-      { IR: 0x0c, RED: 0x1d },
+      { IR: 0x0a, RED: -0x1b },
+      { IR: 0x0c, RED: 524287 },
     ]);
     expect(decoded[0].leds).toBeUndefined();
     expect(decoded.map((d) => d.timestamps.tsMillis)).toEqual([995, 1000]);
+    expect(statuses).not.toContain(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING);
   });
 
-  it('reads the old layout at 25 Hz on firmware 2.1.5', async () => {
-    const { v } = await connectedPulsePlus(FW_2_1_5, opWith(['IR', 'RED'], 2));
+  it('reads the old layout at 25 Hz on firmware 2.1.5, and warns once', async () => {
+    const { v, t } = await connectedPulsePlus(FW_2_1_5, opWith(['IR', 'RED'], 2));
     expect(v.ppg.hubChannels).toEqual(['GREEN', 'IR', 'RED']);
     expect(v.ppg.samplingRateHz).toBe(25);
+    expect(verisenseHubPpgLegacyColumns(v.getReportedFirmwareVersion())).toBe(true);
+
+    const packets: StreamPacket[] = [];
+    const statuses: string[] = [];
+    v.on<StreamPacket>('streamPacket', (p) => packets.push(p));
+    v.onStatus = (msg) => statuses.push(msg);
+    await v.startStreaming();
+    const words = [...u24(0x0f1234), ...u24(0x0e2345), ...u24(0x16abcd)];
+    t.notify(ppgFrame(32768, words));
+    t.notify(ppgFrame(32768 * 2, words));
+
+    expect(packets).toHaveLength(2);
+    expect((packets[1].decoded as Array<{ leds: number[] }>)[0].leds).toEqual([
+      0x0f1234, 0x0e2345, 0x16abcd,
+    ]);
+    expect(statuses.filter((m) => m === VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING)).toHaveLength(1);
   });
 });

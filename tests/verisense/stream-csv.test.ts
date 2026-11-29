@@ -176,8 +176,9 @@ describe('verisenseStreamCsvLayout', () => {
     const op = createBlankVerisenseOperationalConfig();
     op[OP_IDX.GEN_CFG_1] = 0x10 | 0x20; // IR and red; green off
     hub.applyOperationalConfig(op);
+    // Count 2: (IR 0x0b, red 0x0c), then (IR FF FF FF = -1, red 0x16).
     const [s0, s1] = hub.parsePayload(
-      Uint8Array.from([2, 0x0b, 0, 0, 0x0c, 0, 0, 0x15, 0, 0, 0x16, 0, 0]),
+      Uint8Array.from([2, 0x0b, 0, 0, 0x0c, 0, 0, 0xff, 0xff, 0xff, 0x16, 0, 0]),
     );
     const l = verisenseStreamCsvLayout(4, s0)!;
     expect(l.label).toBe('PPG');
@@ -187,7 +188,7 @@ describe('verisenseStreamCsvLayout', () => {
       { header: 'PPG_RED', unit: 'counts' },
     ]);
     expect(l.row(s0)).toEqual([0x0b, 0x0c]);
-    expect(l.row(s1)).toEqual([0x15, 0x16]);
+    expect(l.row(s1)).toEqual([-1, 0x16]); // signed from 2.2.0 (DEV-1619)
 
     // Green alone.
     op[OP_IDX.GEN_CFG_1] = 0x40;

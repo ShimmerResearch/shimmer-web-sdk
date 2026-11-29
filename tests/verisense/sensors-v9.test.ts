@@ -168,7 +168,7 @@ describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
     expect(out[0]).not.toHaveProperty('RED');
   });
 
-  it('from firmware 2.2.0, decodes [count] then the enabled channels only (DEV-1593)', () => {
+  it('from firmware 2.2.0, decodes [count] then the enabled channels only, signed (DEV-1593, DEV-1619)', () => {
     const s = new SensorPPG();
     s.setHubMode(true);
     s.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
@@ -180,12 +180,12 @@ describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
       ...u24(1000),
       ...u24(3000), // sample 0: green, red
       ...u24(1001),
-      ...u24(3001), // sample 1: green, red
+      ...u24(-3001), // sample 1: green, red (bytes 47 F4 FF)
     ]);
     const out = s.parsePayload(bytes);
     expect(out.map((o) => o.ledCounts)).toEqual([
       { GREEN: 1000, RED: 3000 },
-      { GREEN: 1001, RED: 3001 },
+      { GREEN: 1001, RED: -3001 },
     ]);
     // No [green, IR, red] triple without IR: it would be mislabelled.
     expect(out[0].leds).toBeUndefined();
