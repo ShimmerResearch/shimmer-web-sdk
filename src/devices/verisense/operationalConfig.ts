@@ -3,6 +3,7 @@ import { compareVerisenseFirmwareVersion, type VerisenseFirmwareVersion } from '
 import {
   getVerisenseHardwareRevision,
   getVerisenseHardwareSensorSupport,
+  isVerisenseSecondGenerationHardware,
   type VerisenseHardwareRevisionSource,
   type VerisenseHardwareSensorSupport,
 } from './hardwareModels.js';
@@ -1438,12 +1439,17 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'ALGO_REPORT_MODE',
     label: 'Algo Report Mode',
-    desc: 'Sensor-hub report mode',
+    // 0 is not a sensorhub_report_mode_t: the firmware hands it to the hub as
+    // algorithm mode 0, which runs nothing, and the hub then sends no samples
+    // at all - no algorithm output and no raw PPG (DEV-1610). A blank config
+    // holds 0, so it is listed rather than shown as an unknown value.
+    desc: 'Sensor-hub report mode. Off (0) means the hub sends no samples: no heart rate and no PPG.',
     kind: 'bit',
     index: OP_IDX.ALGO_REPORT_MODE_RATE,
     shift: 0,
     width: 2,
     options: [
+      [0, 'Off (no samples)'],
       [1, 'Basic'],
       [2, 'Extended'],
     ],
@@ -2179,7 +2185,18 @@ export const VERISENSE_SENSOR_RATE_DEFAULT_GROUPS: readonly VerisenseSensorRateD
     enableKeys: ['SKIN_TEMP_EN'],
     fields: [{ key: 'SKIN_TEMP_SAMPLE_RATE', on: 5, off: 0 }],
   },
-  { enableKeys: ['ALGO_HUB_EN'], fields: [{ key: 'ALGO_OP_MODE', on: 1, off: 0 }] },
+  // The algorithm hub needs all three to produce anything (DEV-1611): WHRM,
+  // because Raw op mode reads full scale; a report mode, because 0 runs no
+  // algorithm and the hub sends no samples; and the AEC loop, without which
+  // the PPG front end saturates.
+  {
+    enableKeys: ['ALGO_HUB_EN'],
+    fields: [
+      { key: 'ALGO_OP_MODE', on: 1, off: 0 },
+      { key: 'ALGO_REPORT_MODE', on: 1, off: 0 },
+      { key: 'ALGO_AEC_ENABLE', on: 1, off: 0 },
+    ],
+  },
 ];
 
 /** Resolve a rate-default field to its concrete schema key for the given IMU
@@ -2355,4 +2372,136 @@ export function expectedVerisenseStreamSensorIdsFromConfig(
     }
   }
   return expectedVerisenseStreamSensorIds(enables, opts);
+}
+
+// ---------------------------------------------------------------------------
+// Second-generation algorithm hub: PPG needs the algorithm (DEV-1610/1611)
+// ---------------------------------------------------------------------------
+
+/** The sensor-enable keys of the PPG channels; any one of them starts the PPG
+ * stream (id 4). */
+export const VERISENSE_PPG_ENABLE_KEYS: readonly string[] = [
+  'PPG_GREEN_EN',
+  'PPG_RED_EN',
+  'PPG_IR_EN',
+  'PPG_BLUE_EN',
+];
+
+/**
+ * The first firmware on which a Pulse+ with the MAX32674C algorithm hub
+ * (SR68-9 and later) streams raw PPG without the hub's algorithm running.
+ * `null` while no release carries the fix (DEV-1610): until then every
+ * firmware needs it.
+ *
+ * On those boards the MAX86176 is wired to the hub, and up to v2.01.005 the hub
+ * measures nothing unless its algorithm runs: a PPG channel enabled on its own,
+ * or with the algorithm in report mode 0, streams no samples at all.
+ */
+export const VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW: VerisenseFirmwareVersion | null = null;
+
+/**
+ * Whether raw PPG on this sensor needs the algorithm hub running
+ * (`ALGO_HUB_EN`, with a report mode and AEC; see
+ * {@link VERISENSE_SENSOR_RATE_DEFAULT_GROUPS}).
+ *
+ * True on a second-generation Pulse+ (SR68-9 and later) whose firmware is
+ * older than {@link VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW}, or of
+ * unknown version. False on every other board, and when the hardware is
+ * unknown: a model that may have no hub is never given one.
+ *
+ * `fixedFrom` defaults to that constant; a test, or a host that knows of a
+ * newer release, can pass another.
+ */
+export function verisensePpgNeedsAlgorithmHub(
+  hardware: VerisenseHardwareRevisionSource | null | undefined,
+  fw: Partial<VerisenseFirmwareVersion> | null | undefined,
+  fixedFrom: VerisenseFirmwareVersion | null = VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW,
+): boolean {
+  const hw = getVerisenseHardwareRevision(hardware);
+  if (!hw || hw.major !== 68 || !isVerisenseSecondGenerationHardware(hw.major, hw.minor)) {
+    return false;
+  }
+  if (!getVerisenseHardwareSensorSupport(hw.major, hw.minor).algorithmHub) return false;
+  if (!fixedFrom || !fw) return true;
+  return compareVerisenseFirmwareVersion(fw, fixedFrom) < 0;
+}
+
+export type VerisenseAlgorithmHubConfigIssueCode =
+  /** A PPG channel is on, the algorithm hub is off, and this sensor needs it
+   * for PPG ({@link verisensePpgNeedsAlgorithmHub}): PPG will be empty. */
+  | 'ppg-without-algorithm-hub'
+  /** The algorithm hub is on with report mode 0: the hub sends no samples. */
+  | 'algorithm-report-mode-off'
+  /** The algorithm hub is on with AEC off: the PPG front end saturates. */
+  | 'algorithm-aec-off';
+
+export interface VerisenseAlgorithmHubConfigIssue {
+  readonly code: VerisenseAlgorithmHubConfigIssueCode;
+  readonly message: string;
+}
+
+function opBit(op: Uint8Array, key: string): boolean {
+  const f = VERISENSE_SENSOR_ENABLE_FIELDS.find((e) => e.key === key);
+  return !!f && (((op[f.index] ?? 0) >> f.shift) & 0x01) === 1;
+}
+
+function opFieldValue(op: Uint8Array, key: string): number {
+  const f = VERISENSE_OPERATIONAL_FIELD_SCHEMA.find((e) => e.key === key);
+  return f ? readVerisenseOperationalFieldValue(op, f as VerisenseOperationalField) : 0;
+}
+
+/**
+ * Settings in an operational config that leave a second-generation Pulse+
+ * streaming nothing from its algorithm hub, or no PPG. Returns an empty list
+ * when there is nothing to say, and for a board known to have no hub.
+ *
+ * Nothing is changed: a host shows the messages (before a write, say) and the
+ * user decides. Editors can avoid the last two altogether by seeding the
+ * defaults in {@link VERISENSE_SENSOR_RATE_DEFAULT_GROUPS} when the hub is
+ * ticked.
+ */
+export function checkVerisenseAlgorithmHubConfig(
+  op: Uint8Array | null | undefined,
+  ctx: {
+    hardware?: VerisenseHardwareRevisionSource | null;
+    firmware?: Partial<VerisenseFirmwareVersion> | null;
+  } = {},
+): VerisenseAlgorithmHubConfigIssue[] {
+  const issues: VerisenseAlgorithmHubConfigIssue[] = [];
+  if (!op || op.length <= OP_IDX.ALGO_CONTROL) return issues;
+
+  const hw = getVerisenseHardwareRevision(ctx.hardware);
+  if (hw && !getVerisenseHardwareSensorSupport(hw.major, hw.minor).algorithmHub) return issues;
+
+  const hubOn = opBit(op, 'ALGO_HUB_EN');
+  const ppgOn = VERISENSE_PPG_ENABLE_KEYS.some((k) => opBit(op, k));
+
+  if (ppgOn && !hubOn && verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware)) {
+    issues.push({
+      code: 'ppg-without-algorithm-hub',
+      message:
+        'PPG will be empty: on this firmware the algorithm hub measures PPG only while its ' +
+        'algorithm runs. Turn on Algorithm Hub as well.',
+    });
+  }
+  if (hubOn && opFieldValue(op, 'ALGO_REPORT_MODE') === 0) {
+    issues.push({
+      code: 'algorithm-report-mode-off',
+      message:
+        'Algorithm Hub is on with Algo Report Mode off (0), so the hub sends no samples: no ' +
+        'heart rate and no PPG. Set Algo Report Mode to Basic.',
+    });
+  }
+  // HARDWARE-VERIFY: saturation was seen on an SR68-10 (v2.01.005) with the
+  // Raw op mode, where the AEC loop does not run (every value 0xB7FFFF). WHRM
+  // with AEC off is taken to do the same and has not been run.
+  if (hubOn && opFieldValue(op, 'ALGO_AEC_ENABLE') === 0) {
+    issues.push({
+      code: 'algorithm-aec-off',
+      message:
+        'Algorithm Hub is on with AEC off, so the PPG front end saturates and the PPG reads ' +
+        'full scale. Enable Algo Auto Exposure Control (AEC).',
+    });
+  }
+  return issues;
 }
