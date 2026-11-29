@@ -92,7 +92,7 @@ export {
   EXG_CONFLICTING_SENSORS,
 } from './apply.js';
 
-export type { ExgApplyInput, ExgApplyResult, ApplicableExgPreset } from './apply.js';
+export type { ExgApplyInput, ExgApplyBoard, ExgApplyResult, ApplicableExgPreset } from './apply.js';
 
 export {
   SET_EXG_REGS_COMMAND,
