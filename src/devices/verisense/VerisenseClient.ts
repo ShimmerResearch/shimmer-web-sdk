@@ -278,7 +278,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     // A Pulse+ before firmware 2.2.0 streams green on PD3 as "IR" and IR on
     // PD2 as "red" (DEV-1619): say so once per connection, on the first block.
     this.ppg.onLegacyHubColumns = (warning) => this._emitStatus(warning);
-    // The IMU defaults changed in SDK 0.5.33 (DEV-1633): say so once per
+    // The IMU defaults changed in SDK 0.5.36 (DEV-1633): say so once per
     // connection, on the first sample calibrated with them.
     const onDefault = (): void => {
       if (this._defaultCalibrationWarned) return;
@@ -3069,7 +3069,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     /* A 1st-generation PPG stream frame carries the MAX86xxx's four LED-current
        settings after its samples (verisense-firmware `streamSensorData`); the
        block the decoder reads is the samples alone. Logged blocks and hub
-       frames have none. Before SDK 0.5.33 they were decoded as samples
+       frames have none. Before SDK 0.5.36 they were decoded as samples
        (DEV-1633). */
     let blockBytes: Uint8Array | null = sensorPayload;
     if (sensorId === 4 && !this.ppg.hubMode) {

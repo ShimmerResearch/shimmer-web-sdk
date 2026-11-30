@@ -58,7 +58,7 @@ export const CHANNEL_UNITS = Object.freeze({
   MAG: 'local_flux',
   /**
    * Microtesla. What the Verisense LIS2MDL decoder labelled its magnetometer
-   * before SDK 0.5.33; it now emits {@link CHANNEL_UNITS.MAG}, as its values
+   * before SDK 0.5.36; it now emits {@link CHANNEL_UNITS.MAG}, as its values
    * are in gauss (DEV-1633). Nothing in the SDK emits this now.
    */
   MICRO_TESLA: 'uT',

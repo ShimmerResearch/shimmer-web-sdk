@@ -44,7 +44,7 @@ describe('SensorLIS2DW12 calibration application', () => {
     const [sample] = s.parsePayload(SAMPLE);
     // DEV-1633: the default alignment is the firmware's 1st-generation seed
     // [[0,1,0],[0,0,1],[1,0,0]], applied as a blob's is: [y, z, x] / sens, as
-    // the Java driver and shimmer-host-core give. Before SDK 0.5.33 it applied
+    // the Java driver and shimmer-host-core give. Before SDK 0.5.36 it applied
     // Java's matrix itself instead of its inverse, giving [z, x, y] / sens.
     expect(sample.cal[0]).toBeCloseTo(RAW[1] / S, 3);
     expect(sample.cal[1]).toBeCloseTo(RAW[2] / S, 3);

@@ -333,7 +333,7 @@ export function verisenseStreamCsvLayout(
         key,
         'Mag',
         sensorId,
-        // Gauss, Java's LOCAL_FLUX; 'uT' before SDK 0.5.33 (DEV-1633)
+        // Gauss, Java's LOCAL_FLUX; 'uT' before SDK 0.5.36 (DEV-1633)
         tripleColumns('Mag', (s) => s?.mag as Triple, first, CHANNEL_UNITS.MAG),
       );
 

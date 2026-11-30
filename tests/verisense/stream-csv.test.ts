@@ -135,7 +135,7 @@ describe('verisenseStreamCsvLayout', () => {
       'Mag',
     ]);
     // DEV-1633: the LIS2MDL's values are in gauss, Java's local_flux; the
-    // column said 'uT' before SDK 0.5.33.
+    // column said 'uT' before SDK 0.5.36.
     expect(verisenseStreamCsvLayout(6, dsv[2])!.columns[3]).toEqual({
       header: 'Mag_X_cal',
       unit: 'local_flux',

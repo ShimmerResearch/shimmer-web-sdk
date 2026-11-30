@@ -607,7 +607,7 @@ describe('SensorLSM6DSV', () => {
   // DEV-1633: the default also applies the firmware's seeded alignment
   // [[0,1,0],[0,0,1],[1,0,0]] ([y, z, x], as the Java driver and
   // shimmer-host-core do), so a reading on the chip's X axis lands on cal[2];
-  // before SDK 0.5.33 the default applied none and it landed on cal[0].
+  // before SDK 0.5.36 the default applied none and it landed on cal[0].
   describe('gyro default scaling (DEV-874)', () => {
     /** One-entry LSM6DSV payload: 16-bit count then tag<<3 + xyz i16le. */
     const payloadFor = (tag: number, x: number): Uint8Array =>
@@ -646,7 +646,7 @@ describe('SensorLSM6DSV', () => {
     });
 
     it("accel default scaling is Java's 1671.665922915 LSB/(m/s²) at ±2 g", () => {
-      // DEV-1633: before SDK 0.5.33 this was FS/32768 · g, 0.058% higher than
+      // DEV-1633: before SDK 0.5.36 this was FS/32768 · g, 0.058% higher than
       // the Java driver's, shimmer-host-core's and the firmware seed's.
       const sensor = configure(2);
       const out = sensor.parsePayload(payloadFor(2, 32767));

@@ -113,7 +113,7 @@ export class SensorLSM6DSV extends SensorBase {
    * firmware seeds: [y, z, x] for the accel and gyro (`SC_LSM6DSV_ALIGN`), and
    * [x, z, y] for the LIS2MDL (`SC_LIS2MDL_ALIGN`).
    *
-   * Before SDK 0.5.33 the defaults here applied no alignment, scaled the accel
+   * Before SDK 0.5.36 the defaults here applied no alignment, scaled the accel
    * as FS/32768 · g (0.058% high), and gave the mag as raw × 0.15 µT.
    */
   private calibrationFor(sensorId: number, range: number, sensor: string): ImuCalibration | null {
@@ -173,7 +173,7 @@ export class SensorLSM6DSV extends SensorBase {
       } else if (tag === SensorLSM6DSV.TAG_SENSORHUB_SLAVE0 && this.magEnabled) {
         // Gauss, as the LIS2MDL's sensitivity is in LSB/gauss whether it comes
         // from the device's calibration or the default; Java's LOCAL_FLUX.
-        // Labelled 'uT' before SDK 0.5.33 (DEV-1633).
+        // Labelled 'uT' before SDK 0.5.36 (DEV-1633).
         mag = { raw, cal: this.calibrateMag(raw), units: CHANNEL_UNITS.MAG };
       }
 

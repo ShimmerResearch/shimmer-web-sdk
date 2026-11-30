@@ -244,13 +244,13 @@ export function defaultVerisenseImuCalibration(
  * Raised once per connection, through `VerisenseClient`'s `onStatus`, when a
  * sample is calibrated with the built-in defaults because no calibration was
  * read from the device, or it holds no block for the sensor's range
- * (DEV-1633). Those defaults changed in SDK 0.5.33: a host that recorded
+ * (DEV-1633). Those defaults changed in SDK 0.5.36: a host that recorded
  * calibrated values from such a unit before should know.
  */
 export const VERISENSE_DEFAULT_CALIBRATION_WARNING =
   'No calibration was read from this Verisense for its accelerometer, gyroscope or ' +
   "magnetometer, so their calibrated values use the firmware's built-in defaults. " +
-  'From SDK 0.5.33 those defaults match the firmware and the Java driver: the axes are ' +
+  'From SDK 0.5.36 those defaults match the firmware and the Java driver: the axes are ' +
   'aligned to the device frame (X, Y and Z come from different chip axes than before), ' +
   'the LSM6DSV accelerometer reads 0.06% lower, and the magnetometer is in gauss ' +
   '(local_flux), about 100 times smaller than the µT given before.';

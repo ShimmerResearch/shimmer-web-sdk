@@ -406,6 +406,14 @@ describe('VerisenseBleDevice with no calibration read (DEV-1633)', () => {
     await v.startStreaming();
     t.notify(javaFrame('lis2dw12_range0', 0));
     await v.stopStreaming().catch(() => undefined);
+    // Reconnect as a host does: a new connection, not a second connect on the
+    // live one. This scripted device answers every write, the stop's and the
+    // disconnect request's included, after the client has stopped listening,
+    // so each reply is let land before the next step.
+    const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
+    await settle();
+    await v.disconnect();
+    await settle();
     await v.connect();
     await v.startStreaming();
     t.notify(javaFrame('lis2dw12_range0', 1));
@@ -414,7 +422,7 @@ describe('VerisenseBleDevice with no calibration read (DEV-1633)', () => {
 
   it('exports the warning, and says what changed', () => {
     expect(sdk.VERISENSE_DEFAULT_CALIBRATION_WARNING).toBe(VERISENSE_DEFAULT_CALIBRATION_WARNING);
-    expect(VERISENSE_DEFAULT_CALIBRATION_WARNING).toMatch(/0\.5\.33/);
+    expect(VERISENSE_DEFAULT_CALIBRATION_WARNING).toMatch(/0\.5\.36/);
     expect(VERISENSE_DEFAULT_CALIBRATION_WARNING).toMatch(/gauss/);
   });
 });

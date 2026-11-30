@@ -325,7 +325,7 @@ export class SensorPPG extends SensorBase {
    * A block with data but no channel enabled, or whose length is not a whole
    * number of samples, is refused and counted in {@link blockErrors}.
    *
-   * Before SDK 0.5.33 the bytes were read least significant first, the LED
+   * Before SDK 0.5.36 the bytes were read least significant first, the LED
    * currents were decoded as samples, and the channels were never set from
    * the configuration, so a device gave no samples at all (DEV-1633).
    */
@@ -379,7 +379,7 @@ export class SensorPPG extends SensorBase {
    * 1st generation: the channels are GEN_CFG_1's PPG enables
    * ({@link VERISENSE_PPG_CHANNEL_BITS}) and the ADC range is PPG_MODE_CONFIG2
    * bits 6:5 (operational-config byte 60), as the Java driver reads them. Until
-   * SDK 0.5.33 both were left to {@link setChannels} and
+   * SDK 0.5.36 both were left to {@link setChannels} and
    * {@link setAdcResolutionIndex}, which nothing called (DEV-1633).
    *
    * In hub mode the enables decide which channels a block carries from firmware

@@ -30,7 +30,7 @@ export class SensorLIS2DW12 extends SensorBase {
    * inverse of the Java driver's `DEFAULT_ALIGNMENT_MATRIX_LIS2DW12`
    * [[0,0,1],[1,0,0],[0,1,0]]. Only a 1st-generation board records this sensor.
    *
-   * Before SDK 0.5.33 this held the Java matrix itself, so the default gave
+   * Before SDK 0.5.36 this held the Java matrix itself, so the default gave
    * [z, x, y] / sens where the firmware, Java and shimmer-host-core give
    * [y, z, x] / sens (DEV-1633).
    */
