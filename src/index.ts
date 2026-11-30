@@ -247,6 +247,8 @@ export {
   SHIMMER3_FACTORY_TEST_TYPES,
   shimmer3FactoryTestTypeInfo,
   requireShimmer3FactoryTestType,
+  shimmer3FactoryTestRefusal,
+  SHIMMER3_FACTORY_TEST_MIN_FIRMWARE,
   buildSetFactoryTestCommand,
   classifyLiteProtocolAck,
 } from './devices/shimmer3r/factoryTest.js';
@@ -642,6 +644,9 @@ export {
   LIS2DW12_LOW_POWER_MAX_HZ,
   deriveLis2dw12AccelRate,
   deriveLis2dw12ConfigOnEnableChange,
+  MPU9X50_RATE_LOW_POWER,
+  deriveMpu9x50GyroAccelRate,
+  deriveMpu9x50RateOnEnableChange,
 } from './devices/infomem/index.js';
 export type { Lis2dw12AccelDefaults } from './devices/infomem/index.js';
 
@@ -684,6 +689,7 @@ export type {
   InfoMemFieldDefinition,
   InfoMemFieldGroup,
   InfoMemFieldSubgroup,
+  InfoMemFieldsForOptions,
 } from './devices/infomem/index.js';
 
 // ADS1292R ExG register codec (Shimmer3 / Shimmer3R) — the ECG/EMG/respiration

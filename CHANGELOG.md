@@ -129,6 +129,36 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Shimmer3/3R configuration follows the Java driver in six more places** (DEV-1637), from the 30 Nov parity audit (DEV-1134).
+  - **A blank or unreadable board carries nothing that needs one.** `sensorAvailability` and `checkSensorRules` gated nothing when `boardId` was null. The Java driver's board is then UNKNOWN, or 0x00/0xFF on a blank page, and it matches no sensor's list of compatible boards (`ShimmerDevice.isVerCompatibleWithAnyOf`). So `sensorMapCheckandCorrectHwDependencies` turns GSR, ExG, the bridge amplifier and the internal ADC lines off.
+    - **Now**, once the device has said what it is (`generation` known), a null board, or a `boardId` of 0x00 or 0xFF, blocks all four. The ADC lines are blocked too, not only warned about.
+    - With the generation unknown as well, nothing has been read yet and nothing is gated, as before. That keeps editing a configuration with no device to hand working.
+    - **This changes the output:** `checkSensorRules` now unticks those sensors in its derivations on such a board, as Consensys does, where it left them on.
+  - **The MPU9x50 rate divider is derived and read-only.** The schema let `imuRate.mpu9x50` (ConfigSetupByte1 on a Shimmer3) be edited as a raw number. The Java driver never lets it be set: it derives it from the sampling rate and the gyro whenever either changes, and on every configuration write (`SensorMPU9X50.setMPU9150GyroAccelRateFromFreq`).
+    - **Now** the field is `readOnly`, and `deriveMpu9x50GyroAccelRate` and `deriveMpu9x50RateOnEnableChange` give what the driver writes: `floor(8000 / rate - 1)`, the rate clamped to 4-8000 Hz and the divider to 255, or 255 (low power, `MPU9X50_RATE_LOW_POWER`) with the gyro and the MPU accel off.
+    - They match all 324 Shimmer3 rows of the Java driver's reference that shimmer-host-core holds.
+    - A host that changes the sampling rate or the gyro should write them, as it does `deriveLsm6dsvAccelGyroRate` on a Shimmer3R.
+  - **Pressure-resolution labels follow the part fitted.** The Shimmer3 field always showed the BMP180's labels and the Shimmer3R's the BMP581's.
+    - **Now** `infoMemFieldsFor(generation, layout, { pressureSensor })` gives the part's own: BMP180 or BMP280 on a Shimmer3, and BMP390 (six steps) or BMP581 (eight) on a Shimmer3R. The part comes from the 0xA7 sensor id, an SD header's byte 224, or `isBmp581PresentPerSrNumber`.
+    - Without a part, a Shimmer3 takes its IMU generation's (the BMP280 on the new IMU, where step 3 is "Ultra High"), and a Shimmer3R keeps the BMP581's list.
+    - Field keys and stored values are unchanged.
+  - **`inferShimmer3Generation` uses the Java driver's new-IMU list** (`ShimmerObject.isSupportedNewImuSensors`), as `shimmer3/imu.ts` and the SD decoder already did: SR31 from revision 6, SR47, SR48, SR49, SR36 and SR38 from revision 3, or special revision 171.
+    - It counted any other board as new from revision 3, a blank page (255) included, and took a revision of 171 for the special revision. It now takes an optional `specialRev`.
+    - **This changes the output:** an SR14, SR37 or blank-page Shimmer3 at revision 3 or later is now old-IMU, so it gets the old IMU's option tables, as Consensys gives it.
+  - **A Shimmer3R SD header's alt-mag range is read.** On a Shimmer3R, header byte 10 bits 5-7 are the second mag's (LIS3MDL) range. That is ShimmerSDLog's 3R branch, `setAltMagRange`, and shimmer-host-core's `apply_sd_header`. The SDK put them in `imuRanges.mag` and fixed `altMag` at 0. The LIS2MDL has one range.
+    - **This changes the output:** a Shimmer3R file's `imuRanges.altMag` now holds the range, and `imuRanges.mag` is 0.
+    - Where the header's alt-mag calibration block is blank, the alt mag is calibrated with its own range's default: 3421, 2281 or 1711 LSB/G at 8, 12 or 16 G, where it took 6842 (4 G) whatever the range.
+    - A Shimmer3 header reads as before.
+  - **The factory test refuses a suite the firmware does not run.** Firmware acknowledges any suite and prints a report only for those it has, so a run on firmware without the suite waited out its whole timeout (two minutes for LED_STATES).
+    - The release rule, confirmed in the firmware histories:
+      - LED_STATES came with log-and-stream-common `4ba7da8` (DEV-395). Shimmer3R LogAndStream v1.00.031 is the first release whose common holds it, and Shimmer3 v1.00.005 the first on a Shimmer3. Neither v1.00.030 nor v1.00.004 has it.
+      - MAIN, LEDS and ICS run on every Shimmer3R release, and on a Shimmer3 from v1.00.003.
+    - **Now** `shimmer3FactoryTestRefusal(type, device)` (with `SHIMMER3_FACTORY_TEST_MIN_FIRMWARE`) applies that rule.
+    - `Shimmer3RClient.runFactoryTest` and `WiredShimmerClient.runFactoryTest` throw a `FactoryTestError` with the new reason `'unsupported'` before sending anything.
+    - The check uses versions the client has already read: `Shimmer3RClient`'s cached reads, `WiredShimmerClient`'s `identity`. With either unknown, the run goes ahead.
+  - **`shimmer-host-core` needs nothing**: it already does each of these. The rules are `sensor_rules.rs` (`fitted`, `correct_hardware`), `settings.rs` (`IMU_RATE_MPU9X50` read-only, the pressure options by `pressure_sensor()`), `model.rs` (`is_new_imu_per_sr_number`, `apply_sd_header`'s `set_alt_mag_range`, `runs_factory_test_suite`) and `configure.rs` (`mpu9x50_rate`).
+  - Version 0.5.34, for vendoring into Shimmer Capture web; no release is meant to follow on its own.
+
 - **Second-generation hub PPG is timed at the hub's rate** (DEV-1612). `SensorPPG` gave the hub PPG (sensor id 4 on an SR68-9/10) the first-generation rate, the `PPG_SR` table divided by `SMP_AVE`, which the hub does not follow. A blank configuration read as 50 Hz against the hub's 25, so each block's samples were spread twice as far back from its end tick as they were taken, consecutive blocks overlapped on the time axis, and stream loss was measured against the wrong rate.
   - **Now:** 25 Hz, or 200 Hz on firmware 2.2.0 or later with `PPG_SR` (bits 4..2 of operational-config byte 60) at 2 or more. Earlier firmware ignores `PPG_SR` on the hub and runs at about 25 Hz whatever it holds. Samples are placed back from the block's end tick at that rate.
   - `verisenseHubPpgRateHz(op, fw)` is the rule, with `VERISENSE_HUB_PPG_RATE_HZ`, `VERISENSE_HUB_PPG_FAST_RATE_HZ` and `VERISENSE_HUB_PPG_FAST_MIN_PPG_SR`. The decoder applies it whichever of the operational config, the hub mode and the firmware version arrives last.

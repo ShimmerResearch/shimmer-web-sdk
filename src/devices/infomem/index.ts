@@ -66,6 +66,7 @@ export type {
   InfoMemFieldDefinition,
   InfoMemFieldGroup,
   InfoMemFieldSubgroup,
+  InfoMemFieldsForOptions,
 } from './schema.js';
 
 export {
@@ -92,5 +93,8 @@ export {
   LIS2DW12_LOW_POWER_MAX_HZ,
   deriveLis2dw12AccelRate,
   deriveLis2dw12ConfigOnEnableChange,
+  MPU9X50_RATE_LOW_POWER,
+  deriveMpu9x50GyroAccelRate,
+  deriveMpu9x50RateOnEnableChange,
 } from './deriveRates.js';
 export type { Lis2dw12AccelDefaults } from './deriveRates.js';

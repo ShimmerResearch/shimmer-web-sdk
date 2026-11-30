@@ -35,6 +35,8 @@ import { AUDIO_MODE_BYTE, AUDIO_MODE_OPTIONS } from '../audio/mode.js';
 import {
   SHIMMER3_ADXL371_ACCEL_RATE_OPTIONS,
   SHIMMER3_BMP180_PRESSURE_RESOLUTION_OPTIONS,
+  SHIMMER3_BMP280_PRESSURE_RESOLUTION_OPTIONS,
+  SHIMMER3_BMP390_PRESSURE_OVERSAMPLING_OPTIONS,
   SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS,
   SHIMMER3_BT_BAUD_RATE_OPTIONS,
   SHIMMER3_GSR_RANGE_RESISTANCE_OPTIONS,
@@ -55,6 +57,8 @@ import {
   SHIMMER3_MPU9X50_GYRO_RANGE_OPTIONS,
   type Shimmer3SensorOption,
 } from '../shimmer3/sensorOptions.js';
+import { shimmer3ImuGenerationOfBoard } from '../shimmer3/imu.js';
+import type { PressureSensorKind } from '../pressure/types.js';
 
 /**
  * Which Shimmer3-family part set a device has. Selects which fields are
@@ -423,11 +427,14 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'imuRate.mpu9x50',
     label: 'Gyro/Accel Rate (divider)',
-    desc: 'Raw MPU9x50 sample-rate divider — the whole of ConfigSetupByte1 (mask 0xFF). Rate = 8000 / (1 + divider) Hz.',
+    desc: 'Raw MPU9x50 sample-rate divider — the whole of ConfigSetupByte1 (mask 0xFF). Rate = 8000 / (1 + divider) Hz. Read-only (DEV-1637): the Java driver derives it from the sampling rate and the gyro (SensorMPU9X50.setMPU9150GyroAccelRateFromFreq) and never lets it be set; a host writes deriveMpu9x50GyroAccelRate / deriveMpu9x50RateOnEnableChange.',
     kind: 'u8',
     layoutKey: 'idxConfigSetupByte1',
     min: 0,
     max: 255,
+    readOnly: true,
+    readOnlyReason:
+      'Set from the sampling rate and the gyro, as Consensys sets it: 8000 / rate - 1, or 255 (low power) with the gyro off.',
     group: 'gyro',
     appliesTo: SHIMMER3_ONLY,
     configKey: 'imu.imuRate',
@@ -545,7 +552,7 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'pressureOversampling.bmpX80',
     label: 'Pressure Resolution',
-    desc: 'BMP180/BMP280 oversampling — ConfigSetupByte3 bits 4-5 (bitShiftBMPX80PressureResolution=4, mask 0x03). Shows the BMP180 labels; a new-IMU Shimmer3 carries a BMP280, whose top step Java spells "Ultra High" rather than "Very High" (SensorBMP280.java:112).',
+    desc: 'BMP180/BMP280 oversampling — ConfigSetupByte3 bits 4-5 (bitShiftBMPX80PressureResolution=4, mask 0x03). Lists the BMP180 labels here; infoMemFieldsFor gives the part fitted its own (DEV-1637): a new-IMU Shimmer3 carries a BMP280, whose top step Java spells "Ultra High" rather than "Very High" (SensorBMP280.java:112).',
     kind: 'bit',
     layoutKey: 'idxConfigSetupByte3',
     shift: 4,
@@ -558,7 +565,7 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'pressureOversampling.bmp390_581',
     label: 'Pressure Oversampling',
-    desc: 'BMP390/BMP581 oversampling, COMPOSITE: ConfigSetupByte3 bits 4-5 plus the MSB at ConfigSetupByte4 bit 0 (SensorBMP390.java:499, SensorBMP581.java:380; FW pressureOversamplingRatioMsb). Shows the BMP581 list, the wider of the two — the BMP390 stops at 5.',
+    desc: 'BMP390/BMP581 oversampling, COMPOSITE: ConfigSetupByte3 bits 4-5 plus the MSB at ConfigSetupByte4 bit 0 (SensorBMP390.java:499, SensorBMP581.java:380; FW pressureOversamplingRatioMsb). Lists the BMP581 labels here, the wider of the two; infoMemFieldsFor gives a BMP390 its own six (DEV-1637).',
     kind: 'bit',
     layoutKey: 'idxConfigSetupByte3',
     shift: 4,
@@ -1199,6 +1206,45 @@ const CONDITIONAL_LAYOUT_KEYS: ReadonlySet<keyof InfoMemLayout> = new Set<keyof 
   'idxAudioMode',
 ]);
 
+/** What {@link infoMemFieldsFor} may be told about the parts fitted. */
+export interface InfoMemFieldsForOptions {
+  /**
+   * The pressure sensor the device carries, which decides the labels of the
+   * pressure-resolution field: the 0xA7 sensor id (`PRESSURE_SENSOR_ID`), an
+   * SD header's byte 224, or `isBmp581PresentPerSrNumber` on a Shimmer3R.
+   * Without it, a Shimmer3 takes its IMU generation's part (the BMP180 on the
+   * old IMU, the BMP280 on the new), and a Shimmer3R the BMP581's list, the
+   * wider of its two.
+   */
+  pressureSensor?: PressureSensorKind | null;
+}
+
+/**
+ * The pressure-resolution labels for each part, as the Java driver's sensor
+ * classes list them (SensorBMP180/280/390/581) and shimmer-host-core offers
+ * them (`settings.rs`, PRESSURE_RESOLUTION_*).
+ */
+const PRESSURE_RESOLUTION_OPTIONS: Readonly<
+  Record<PressureSensorKind, readonly Shimmer3SensorOption[]>
+> = Object.freeze({
+  bmp180: SHIMMER3_BMP180_PRESSURE_RESOLUTION_OPTIONS,
+  bmp280: SHIMMER3_BMP280_PRESSURE_RESOLUTION_OPTIONS,
+  bmp390: SHIMMER3_BMP390_PRESSURE_OVERSAMPLING_OPTIONS,
+  bmp581: SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS,
+});
+
+/** The pressure part whose labels a generation's field shows. */
+function pressurePartFor(
+  generation: Shimmer3Generation,
+  given: PressureSensorKind | null | undefined,
+): PressureSensorKind {
+  if (generation === 'shimmer3r') {
+    return given === 'bmp390' || given === 'bmp581' ? given : 'bmp581';
+  }
+  if (given === 'bmp180' || given === 'bmp280') return given;
+  return generation === 'shimmer3-new-imu' ? 'bmp280' : 'bmp180';
+}
+
 /**
  * The schema fields that apply to a given part generation, in schema order.
  *
@@ -1207,17 +1253,27 @@ const CONDITIONAL_LAYOUT_KEYS: ReadonlySet<keyof InfoMemLayout> = new Set<keyof 
  * them. Without one,
  * fields on a byte only some firmware has are left out, so a caller that reads
  * every field it is given never meets an offset the layout does not define.
+ *
+ * The pressure-resolution field carries the labels of the part fitted
+ * (DEV-1637), as the Java driver and shimmer-host-core offer them: see
+ * {@link InfoMemFieldsForOptions.pressureSensor}.
  */
 export function infoMemFieldsFor(
   generation: Shimmer3Generation,
   layout?: InfoMemLayout,
+  opts: InfoMemFieldsForOptions = {},
 ): InfoMemFieldDefinition[] {
+  const part = pressurePartFor(generation, opts.pressureSensor);
   return SHIMMER3_INFOMEM_FIELD_SCHEMA.filter(
     (f) =>
       f.appliesTo.includes(generation) &&
       (layout
         ? typeof layout[f.layoutKey] === 'number'
         : !CONDITIONAL_LAYOUT_KEYS.has(f.layoutKey)),
+  ).map((f) =>
+    f.configKey === 'imu.pressureOversampling'
+      ? { ...f, options: PRESSURE_RESOLUTION_OPTIONS[part] }
+      : f,
   );
 }
 
@@ -1244,32 +1300,37 @@ export const NEW_IMU_EXP_REV = Object.freeze({
   ANY_EXP_BRD_WITH_SPECIAL_REV: 171,
 } as const);
 
-/** `HW_ID_SR_CODES.SHIMMER3` — the base board's own SR code. */
-const SR_CODE_SHIMMER3 = 31;
-
 /**
  * Decide which part generation a device is.
  *
  * - hardware id 10 (`HW_ID.SHIMMER_3R`) → `'shimmer3r'`
- * - hardware id 3 → new-vs-old IMU from the expansion-board revision:
- *   revision >= the board's {@link NEW_IMU_EXP_REV} threshold (or the
- *   `ANY_EXP_BRD_WITH_SPECIAL_REV` sentinel 171) means new IMU
- * - anything else, or no board info → `'shimmer3-old-imu'` (the safe default:
+ * - hardware id 3 → new or old IMU by the Java driver's own list
+ *   (`ShimmerObject.isSupportedNewImuSensors`), the one
+ *   `shimmer3ImuGenerationOfBoard` and the SD decoder apply: SR31 from
+ *   revision 6; SR47, SR48, SR49, SR36 and SR38 from revision 3; or any board
+ *   with special revision 171 (any expansion board on a new-IMU base board)
+ * - anything else, a board not in that list, a blank id page, or no board
+ *   info → `'shimmer3-old-imu'` (the Java driver's answer, and the safe one:
  *   the LSM303DLHC/MPU9150 option tables are the older, narrower ones)
+ *
+ * Until 0.5.34 any board other than SR31 counted as new from revision 3 (so a
+ * blank page, 255, did too), and revision 171 stood in for the special
+ * revision (DEV-1637). Pass `specialRev` for the 171 case to be seen.
  */
 export function inferShimmer3Generation(
   ctx: InfoMemContext,
-  expansionBoard?: { boardId: number; boardRev: number },
+  expansionBoard?: { boardId: number; boardRev: number; specialRev?: number } | null,
 ): Shimmer3Generation {
   if (ctx.hardwareVersion === HW_ID.SHIMMER_3R) return 'shimmer3r';
-  if (ctx.hardwareVersion !== HW_ID.SHIMMER_3 || expansionBoard === undefined) {
+  if (ctx.hardwareVersion !== HW_ID.SHIMMER_3 || expansionBoard == null) {
     return 'shimmer3-old-imu';
   }
-  const { boardId, boardRev } = expansionBoard;
-  if (boardRev === NEW_IMU_EXP_REV.ANY_EXP_BRD_WITH_SPECIAL_REV) return 'shimmer3-new-imu';
-  // The base board itself (SR31) uses the IMU threshold; every expansion board
-  // in the Java table shares the "unified" threshold of 3.
-  const threshold =
-    boardId === SR_CODE_SHIMMER3 ? NEW_IMU_EXP_REV.IMU : NEW_IMU_EXP_REV.GSR_UNIFIED;
-  return boardRev >= threshold ? 'shimmer3-new-imu' : 'shimmer3-old-imu';
+  const board = {
+    boardId: expansionBoard.boardId,
+    boardRev: expansionBoard.boardRev,
+    specialRev: expansionBoard.specialRev ?? 0,
+  };
+  return shimmer3ImuGenerationOfBoard(ctx.hardwareVersion, board) === 'new'
+    ? 'shimmer3-new-imu'
+    : 'shimmer3-old-imu';
 }
