@@ -168,13 +168,34 @@ const RTC_HW_ID = Object.freeze({
   SHIMMER_GQ_802154_LR: 56,
   SHIMMER_GQ_802154_NR: 57,
   SHIMMER_4_SDK: 58,
+  VERISENSE_IMU: 61,
+  VERISENSE_GSR_PLUS: 62,
+  VERISENSE_PPG: 63,
+  VERISENSE_DEV_BRD: 64,
+  VERISENSE_PULSE_PLUS: 68,
 } as const);
 const RTC_FW_ID = Object.freeze({
   SDLOG: 2,
   LOGANDSTREAM: 3,
   GQ_BLE: 5,
+  GQ_802154: 9,
   STROKARE: 15,
 } as const);
+
+/**
+ * A Verisense running the NeuroLynQ node firmware, which reports the GQ's
+ * 802.15.4 firmware identifier (`ShimmerVerObject.isVerisenseNeuroLynQ`:
+ * `isShimmerGenVerisense(hwVer) && fwId == GQ_802154`).
+ */
+function isVerisenseNeuroLynQ(hwVer: number, fwId: number): boolean {
+  const verisense =
+    hwVer === RTC_HW_ID.VERISENSE_IMU ||
+    hwVer === RTC_HW_ID.VERISENSE_GSR_PLUS ||
+    hwVer === RTC_HW_ID.VERISENSE_PPG ||
+    hwVer === RTC_HW_ID.VERISENSE_DEV_BRD ||
+    hwVer === RTC_HW_ID.VERISENSE_PULSE_PLUS;
+  return verisense && fwId === RTC_FW_ID.GQ_802154;
+}
 
 /**
  * Whether the docked device supports setting its real-world clock over the dock
@@ -184,6 +205,12 @@ const RTC_FW_ID = Object.freeze({
  * the Shimmer3/3R scope: Shimmer3 requires SDLog/LogAndStream/StroKare firmware;
  * Shimmer3R is supported on any firmware. The GQ/Shimmer4 branches are ported
  * verbatim for completeness.
+ *
+ * A Verisense on the NeuroLynQ node firmware is supported too (DEV-1636): the
+ * node serves the clock write over the dock as a GQ does (verisense-firmware
+ * `gq_dock_dispatch.c`, `GQ_DOCK_PROP_RWC_CFG_TIME`). That branch is the Java
+ * driver's DEV-1047 one (ShimmerResearch/Shimmer-Java-Android-API#308, open
+ * on 30 Nov 2026), not yet on its master.
  */
 export function isSupportedRtcConfigViaUart(hwVer: number, fwId: number): boolean {
   if (
@@ -194,6 +221,7 @@ export function isSupportedRtcConfigViaUart(hwVer: number, fwId: number): boolea
     hwVer === RTC_HW_ID.SHIMMER_GQ_802154_NR ||
     hwVer === RTC_HW_ID.SHIMMER_GQ_802154_LR ||
     hwVer === RTC_HW_ID.SHIMMER_2R_GQ ||
+    isVerisenseNeuroLynQ(hwVer, fwId) ||
     hwVer === RTC_HW_ID.SHIMMER_4_SDK ||
     hwVer === RTC_HW_ID.SHIMMER_3R
   ) {

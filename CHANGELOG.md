@@ -129,6 +129,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A serial port is opened with the control lines Consensys uses** (DEV-1636). `WebSerialTransport` asserted DTR and RTS on every port (DEV-866), on the understanding that the single dock holds the sensor in reset otherwise.
+  - **What Consensys does:** it opens every dock and base port with RTS on and DTR off. That covers the single dock's Shimmer UART, an FT2232 (0403:6010), and a Base6 or Base15's Shimmer UART and command ports, FT4232H (0403:6011). It asserts DTR only on a Shimmer3R's own USB-C port (0483:5710). The sources are the Java driver's `SerialPortCommJssc` defaults, `BasicDock.initialiseDock`, `SmartDock` and `SmartDockUart`. A Classic-Bluetooth port gets jssc's defaults, both lines on.
+  - **Now:** unless the caller passes `dataTerminalReady` or `requestToSend`, the lines follow the port's USB vendor (`SerialPort.getInfo()`). An FTDI port, a dock or a base, gets DTR off. Any other port gets DTR on, including a Shimmer3R's USB-C port, a Bluetooth port, or one that gives no vendor. RTS is on for every port. `consensysSerialControlLines(info)` is the rule, and `FTDI_USB_VENDOR_ID` is exported.
+  - **Who this affects:** an app that opens a dock or base with the default options, as Shimmer Capture web does, now leaves DTR deasserted there. An app that passes the lines itself, such as neurolynq-web-sdk's `SPAN_SERIAL_OPTIONS`, is unaffected.
+  - **Not yet checked on hardware** through Web Serial. A Shimmer3 in a single dock and a Base6 need checking before this ships, so the rule carries `HARDWARE-VERIFY:`.
+  - **`shimmer-host-core`** gets the same rule in its own change, DEV-1634 (shimmer-host-core#163). It keys on the USB vendor in the same way.
+- **The clock is written over the dock to a Verisense on the NeuroLynQ node firmware** (DEV-1636). `isSupportedRtcConfigViaUart` now includes the Java driver's DEV-1047 branch, `isVerisenseNeuroLynQ`: Verisense hardware 61, 62, 63, 64 or 68 with firmware identifier 9 (GQ_802154).
+  - The node serves that write as a GQ does (verisense-firmware `gq_dock_dispatch.c`, `GQ_DOCK_PROP_RWC_CFG_TIME`).
+  - The Java branch is in ShimmerResearch/Shimmer-Java-Android-API#308, still open on 30 Nov 2026. Java master doesn't have it yet.
+  - **Who uses it:** only `WiredShimmerClient.writeInfoMemConfig` reads this gate. neurolynq-web-sdk has its own dock client.
+  - **`shimmer-host-core` needs nothing for this:** its dock session connects only to a Shimmer3 or a Shimmer3R (`dock.rs`, refusing other hardware at the version read).
+  - Version 0.5.35, for vendoring into Shimmer Capture web once the dock check is done; no release is meant to follow on its own.
+
 - **Second-generation hub PPG is timed at the hub's rate** (DEV-1612). `SensorPPG` gave the hub PPG (sensor id 4 on an SR68-9/10) the first-generation rate, the `PPG_SR` table divided by `SMP_AVE`, which the hub does not follow. A blank configuration read as 50 Hz against the hub's 25, so each block's samples were spread twice as far back from its end tick as they were taken, consecutive blocks overlapped on the time axis, and stream loss was measured against the wrong rate.
   - **Now:** 25 Hz, or 200 Hz on firmware 2.2.0 or later with `PPG_SR` (bits 4..2 of operational-config byte 60) at 2 or more. Earlier firmware ignores `PPG_SR` on the hub and runs at about 25 Hz whatever it holds. Samples are placed back from the block's end tick at that rate.
   - `verisenseHubPpgRateHz(op, fw)` is the rule, with `VERISENSE_HUB_PPG_RATE_HZ`, `VERISENSE_HUB_PPG_FAST_RATE_HZ` and `VERISENSE_HUB_PPG_FAST_MIN_PPG_SR`. The decoder applies it whichever of the operational config, the hub mode and the firmware version arrives last.

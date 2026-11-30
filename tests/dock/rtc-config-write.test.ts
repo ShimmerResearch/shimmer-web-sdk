@@ -159,6 +159,18 @@ describe('isSupportedRtcConfigViaUart — gate parity (ShimmerVerObject.java:405
     expect(isSupportedRtcConfigViaUart(10, 1)).toBe(true);
     expect(isSupportedRtcConfigViaUart(10, 3)).toBe(true);
   });
+
+  // DEV-1636: the Java driver's DEV-1047 branch (isVerisenseNeuroLynQ, open in
+  // Shimmer-Java-Android-API#308). The NeuroLynQ node firmware serves the
+  // clock write over the dock (verisense-firmware gq_dock_dispatch.c,
+  // GQ_DOCK_PROP_RWC_CFG_TIME).
+  it('a Verisense on the NeuroLynQ node firmware (GQ_802154) supports RTC', () => {
+    for (const hw of [61, 62, 63, 64, 68]) {
+      expect(isSupportedRtcConfigViaUart(hw, 9), `hw ${hw}`).toBe(true);
+      expect(isSupportedRtcConfigViaUart(hw, 3), `hw ${hw} on other firmware`).toBe(false);
+    }
+    expect(isSupportedRtcConfigViaUart(65, 9)).toBe(false); // not a Verisense
+  });
 });
 
 describe('WiredShimmerClient.writeRtcFromHostTime', () => {

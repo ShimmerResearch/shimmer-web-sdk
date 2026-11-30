@@ -445,8 +445,10 @@ model and is a later phase).
 
 - **Init/timing.** The 500 ms per-request response timeout (Java
   `SERIAL_PORT_TIMEOUT`) and the 2× MAC-read retry are ported as-is; real dock
-  latency may warrant tuning. Whether the FTDI port needs DTR/RTS asserted or a
-  settle delay after open is transport-level and not yet exercised.
+  latency may warrant tuning. `WebSerialTransport` opens an FTDI dock or base
+  port as Consensys does, RTS on and DTR off, and other ports with both on
+  (`consensysSerialControlLines`, DEV-1636). That and whether a settle delay
+  after open is needed are not yet checked on a dock through Web Serial.
 - **VER payload width.** The parser accepts both the 7-byte (1-byte HW version)
   and 8-byte (2-byte HW version) layouts; which a given docked firmware returns
   needs confirming on hardware.

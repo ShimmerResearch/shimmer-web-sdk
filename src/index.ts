@@ -38,6 +38,12 @@ export {
   WebSerialTransport,
   LoopbackTransport,
 } from './core/transport/index.js';
+// The control lines a serial port is opened with, as Consensys opens it (DEV-1636)
+export {
+  consensysSerialControlLines,
+  FTDI_USB_VENDOR_ID,
+  type SerialControlLines,
+} from './core/transport/serialControlLines.js';
 export type {
   ShimmerTransport,
   ShimmerTransportKind,
