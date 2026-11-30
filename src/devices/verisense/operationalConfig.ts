@@ -698,25 +698,42 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'LSM6DSV_ODR_XL',
     label: 'LSM6DSV Accel ODR',
-    desc: 'Accel ODR (LSM6DSV ODR_XL datasheet register value)',
+    desc: 'Accel ODR (LSM6DSV ODR_XL datasheet register value). 1.875 Hz is a low-power rate only, and 7.5 Hz and 480 Hz up are high-performance only (datasheet DS13476 Table 51). A rate the Accel Mode does not have runs at the nearest one it does (checkVerisenseLsm6dsvConfig).',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_0,
     shift: 0,
     width: 4,
     options: [
       [0, 'Off'],
-      [1, '1.875 Hz'],
-      [2, '7.5 Hz'],
+      [1, '1.875 Hz (low-power only)'],
+      [2, '7.5 Hz (high-performance only)'],
       [3, '15 Hz'],
       [4, '30 Hz'],
       [5, '60 Hz'],
       [6, '120 Hz'],
       [7, '240 Hz'],
-      [8, '480 Hz'],
-      [9, '960 Hz'],
-      [10, '1920 Hz'],
-      [11, '3840 Hz'],
-      [12, '7680 Hz'],
+      [8, '480 Hz (high-performance only)'],
+      [9, '960 Hz (high-performance only)'],
+      [10, '1920 Hz (high-performance only)'],
+      [11, '3840 Hz (high-performance only)'],
+      [12, '7680 Hz (high-performance only)'],
+    ],
+  },
+  {
+    // DEV-1638. Byte 18 bits 7..6 were unused and 0, so an older config, and
+    // firmware before VERISENSE_LSM6DSV_OP_MODES_MIN_FW, run high-performance.
+    key: 'LSM6DSV_OP_MODE_XL',
+    label: 'LSM6DSV Accel Mode',
+    desc: 'Accel operating mode. Low-power modes average 2, 4 or 8 samples and have only 1.875, 15, 30, 60, 120 and 240 Hz. Firmware without DEV-1638 ignores this and runs high-performance.',
+    kind: 'bit',
+    index: OP_IDX.LSM6DSV_CFG_0,
+    shift: 6,
+    width: 2,
+    options: [
+      [0, 'High-performance'],
+      [1, 'Low-power 1 (2 samples averaged)'],
+      [2, 'Low-power 2 (4 samples averaged)'],
+      [3, 'Low-power 3 (8 samples averaged)'],
     ],
   },
   {
@@ -737,25 +754,24 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'LSM6DSV_ODR_G',
     label: 'LSM6DSV Gyro ODR',
-    desc: 'Gyro ODR (LSM6DSV ODR_G datasheet register value)',
+    desc: 'Gyro ODR (LSM6DSV ODR_G datasheet register value). The gyro has no 1.875 Hz: code 1 is reserved (datasheet DS13476 Table 54). 480 Hz up are high-performance only.',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_1,
     shift: 0,
     width: 4,
     options: [
       [0, 'Off'],
-      [1, '1.875 Hz'],
       [2, '7.5 Hz'],
       [3, '15 Hz'],
       [4, '30 Hz'],
       [5, '60 Hz'],
       [6, '120 Hz'],
       [7, '240 Hz'],
-      [8, '480 Hz'],
-      [9, '960 Hz'],
-      [10, '1920 Hz'],
-      [11, '3840 Hz'],
-      [12, '7680 Hz'],
+      [8, '480 Hz (high-performance only)'],
+      [9, '960 Hz (high-performance only)'],
+      [10, '1920 Hz (high-performance only)'],
+      [11, '3840 Hz (high-performance only)'],
+      [12, '7680 Hz (high-performance only)'],
     ],
   },
   {
@@ -787,6 +803,20 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
       [1, '30 Hz (LIS2MDL 50 Hz)'],
       [2, '60 Hz (LIS2MDL 100 Hz)'],
       [3, '120 Hz (LIS2MDL 100 Hz)'],
+    ],
+  },
+  {
+    // DEV-1638. Byte 20 bit 2 was unused and 0.
+    key: 'LSM6DSV_OP_MODE_G',
+    label: 'LSM6DSV Gyro Mode',
+    desc: 'Gyro operating mode. Low-power has 7.5 to 240 Hz only. Firmware without DEV-1638 ignores this and runs high-performance.',
+    kind: 'bit',
+    index: OP_IDX.LSM6DSV_CFG_2,
+    shift: 2,
+    width: 1,
+    options: [
+      [0, 'High-performance'],
+      [1, 'Low-power'],
     ],
   },
 
@@ -1906,7 +1936,15 @@ export const VERISENSE_OPERATIONAL_FIELD_GROUPS: readonly VerisenseOperationalFi
       id: 'lsm6dsv',
       title: 'Accel / Gyro / Mag',
       openByDefault: false,
-      keys: ['LSM6DSV_ODR_XL', 'LSM6DSV_FS_XL', 'LSM6DSV_ODR_G', 'LSM6DSV_FS_G', 'LIS2MDL_ODR'],
+      keys: [
+        'LSM6DSV_ODR_XL',
+        'LSM6DSV_OP_MODE_XL',
+        'LSM6DSV_FS_XL',
+        'LSM6DSV_ODR_G',
+        'LSM6DSV_OP_MODE_G',
+        'LSM6DSV_FS_G',
+        'LIS2MDL_ODR',
+      ],
     },
     {
       id: 'recording_window',
@@ -2514,6 +2552,187 @@ export function checkVerisenseAlgorithmHubConfig(
       message:
         'Algorithm Hub is on with AEC off, so the PPG front end saturates and the PPG reads ' +
         'full scale. Enable Algo Auto Exposure Control (AEC).',
+    });
+  }
+  return issues;
+}
+
+/**
+ * The first firmware that honours the LSM6DSV operating-mode fields
+ * (`LSM6DSV_OP_MODE_XL`, `LSM6DSV_OP_MODE_G`) and runs a rate the selected mode
+ * lacks at one it has (DEV-1638). `null` while no release carries it: until
+ * then every firmware runs both sensors in high-performance mode, and passes
+ * accel or gyro code 1 to the chip unchanged.
+ */
+export const VERISENSE_LSM6DSV_OP_MODES_MIN_FW: VerisenseFirmwareVersion | null = null;
+
+/** `LSM6DSV_OP_MODE_XL` codes (operational-config byte 18 bits 7..6). */
+export const VERISENSE_LSM6DSV_OP_MODE_XL = Object.freeze({
+  HIGH_PERFORMANCE: 0,
+  /** 2 samples averaged. */
+  LOW_POWER_1: 1,
+  /** 4 samples averaged. */
+  LOW_POWER_2: 2,
+  /** 8 samples averaged. */
+  LOW_POWER_3: 3,
+} as const);
+
+/** `LSM6DSV_OP_MODE_G` codes (operational-config byte 20 bit 2). */
+export const VERISENSE_LSM6DSV_OP_MODE_G = Object.freeze({
+  HIGH_PERFORMANCE: 0,
+  LOW_POWER: 1,
+} as const);
+
+const LSM6DSV_ODR_OFF = 0;
+const LSM6DSV_ODR_1HZ875 = 1;
+const LSM6DSV_ODR_7HZ5 = 2;
+const LSM6DSV_ODR_15HZ = 3;
+const LSM6DSV_ODR_240HZ = 7;
+
+/**
+ * The accel rate code the firmware runs in the given mode: the code itself
+ * when the mode has that rate, otherwise the mode is kept and the rate fixed
+ * (DEV-1638, after the LSM6DSV datasheet DS13476 Table 51). High-performance
+ * has no 1.875 Hz, which runs at 7.5 Hz. Low-power has no 7.5 Hz, which runs
+ * at 15 Hz, and nothing above 240 Hz, which runs at 240 Hz. Off stays off.
+ */
+export function verisenseLsm6dsvAccelOdrForOpMode(odrCode: number, opMode: number): number {
+  if (odrCode === LSM6DSV_ODR_OFF) return odrCode;
+  if (opMode === VERISENSE_LSM6DSV_OP_MODE_XL.HIGH_PERFORMANCE) {
+    return odrCode === LSM6DSV_ODR_1HZ875 ? LSM6DSV_ODR_7HZ5 : odrCode;
+  }
+  if (odrCode === LSM6DSV_ODR_7HZ5) return LSM6DSV_ODR_15HZ;
+  if (odrCode > LSM6DSV_ODR_240HZ) return LSM6DSV_ODR_240HZ;
+  return odrCode;
+}
+
+/**
+ * The gyro rate code the firmware runs in the given mode, by the same rule
+ * (datasheet Table 54): code 1 is reserved and runs at 7.5 Hz in either mode,
+ * and low-power has nothing above 240 Hz.
+ */
+export function verisenseLsm6dsvGyroOdrForOpMode(odrCode: number, opMode: number): number {
+  if (odrCode === LSM6DSV_ODR_1HZ875) return LSM6DSV_ODR_7HZ5;
+  if (opMode !== VERISENSE_LSM6DSV_OP_MODE_G.HIGH_PERFORMANCE && odrCode > LSM6DSV_ODR_240HZ) {
+    return LSM6DSV_ODR_240HZ;
+  }
+  return odrCode;
+}
+
+export type VerisenseLsm6dsvConfigIssueCode =
+  /** The accel rate isn't one its mode has; the firmware will run another. */
+  | 'lsm6dsv-accel-rate-not-in-mode'
+  /** The gyro rate isn't one its mode has; the firmware will run another. */
+  | 'lsm6dsv-gyro-rate-not-in-mode'
+  /** A low-power mode is set, and this firmware ignores it. */
+  | 'lsm6dsv-op-mode-not-supported'
+  /** Accel or gyro code 1, which this firmware passes to the chip unchanged:
+   * undefined for the accel in high-performance mode, reserved for the gyro. */
+  | 'lsm6dsv-rate-undefined-on-firmware';
+
+export interface VerisenseLsm6dsvConfigIssue {
+  readonly code: VerisenseLsm6dsvConfigIssueCode;
+  readonly message: string;
+}
+
+const LSM6DSV_ODR_LABEL_HZ = [
+  'Off',
+  '1.875 Hz',
+  '7.5 Hz',
+  '15 Hz',
+  '30 Hz',
+  '60 Hz',
+  '120 Hz',
+  '240 Hz',
+  '480 Hz',
+  '960 Hz',
+  '1920 Hz',
+  '3840 Hz',
+  '7680 Hz',
+];
+
+function lsm6dsvOdrLabel(code: number): string {
+  return LSM6DSV_ODR_LABEL_HZ[code] ?? `code ${code}`;
+}
+
+/**
+ * LSM6DSV rate and mode settings that won't run as written (DEV-1638). Returns
+ * an empty list when there is nothing to say, when neither accel nor gyro is
+ * on, and for a board known to have no LSM6DSV.
+ *
+ * Nothing is changed: a host shows the messages, before a write say, and the
+ * user decides. The firmware applies {@link verisenseLsm6dsvAccelOdrForOpMode}
+ * and {@link verisenseLsm6dsvGyroOdrForOpMode} itself, from
+ * {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}.
+ */
+export function checkVerisenseLsm6dsvConfig(
+  op: Uint8Array | null | undefined,
+  ctx: {
+    hardware?: VerisenseHardwareRevisionSource | null;
+    firmware?: Partial<VerisenseFirmwareVersion> | null;
+    /** Defaults to {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}. */
+    fixedFrom?: VerisenseFirmwareVersion | null;
+  } = {},
+): VerisenseLsm6dsvConfigIssue[] {
+  const issues: VerisenseLsm6dsvConfigIssue[] = [];
+  if (!op || op.length <= OP_IDX.LSM6DSV_CFG_2) return issues;
+
+  const hw = getVerisenseHardwareRevision(ctx.hardware);
+  if (hw && !isVerisenseSecondGenerationHardware(hw.major, hw.minor)) return issues;
+
+  const accelOn = opBit(op, 'ACCEL_2_EN');
+  const gyroOn = opBit(op, 'GYRO_EN');
+  if (!accelOn && !gyroOn) return issues;
+
+  const fixedFrom = ctx.fixedFrom === undefined ? VERISENSE_LSM6DSV_OP_MODES_MIN_FW : ctx.fixedFrom;
+  const supported =
+    !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
+
+  const odrXl = opFieldValue(op, 'LSM6DSV_ODR_XL');
+  const modeXl = opFieldValue(op, 'LSM6DSV_OP_MODE_XL');
+  const odrG = opFieldValue(op, 'LSM6DSV_ODR_G');
+  const modeG = opFieldValue(op, 'LSM6DSV_OP_MODE_G');
+
+  if (supported) {
+    const runXl = verisenseLsm6dsvAccelOdrForOpMode(odrXl, modeXl);
+    if (accelOn && runXl !== odrXl) {
+      issues.push({
+        code: 'lsm6dsv-accel-rate-not-in-mode',
+        message:
+          `Accel ${lsm6dsvOdrLabel(odrXl)} isn't available in the selected Accel Mode, so the ` +
+          `sensor will run the accel at ${lsm6dsvOdrLabel(runXl)}. 1.875 Hz needs a low-power ` +
+          'mode; 7.5 Hz and above 240 Hz need high-performance.',
+      });
+    }
+    const runG = verisenseLsm6dsvGyroOdrForOpMode(odrG, modeG);
+    if (gyroOn && runG !== odrG) {
+      issues.push({
+        code: 'lsm6dsv-gyro-rate-not-in-mode',
+        message:
+          odrG === LSM6DSV_ODR_1HZ875
+            ? 'The gyro has no 1.875 Hz rate, so the sensor will run the gyro at 7.5 Hz.'
+            : `Gyro ${lsm6dsvOdrLabel(odrG)} isn't available in low-power mode, so the sensor ` +
+              `will run the gyro at ${lsm6dsvOdrLabel(runG)}.`,
+      });
+    }
+    return issues;
+  }
+
+  if ((accelOn && modeXl !== 0) || (gyroOn && modeG !== 0)) {
+    issues.push({
+      code: 'lsm6dsv-op-mode-not-supported',
+      message:
+        'This firmware ignores the LSM6DSV Accel/Gyro Mode and runs both in high-performance ' +
+        'mode. Update the firmware to use a low-power mode.',
+    });
+  }
+  if ((accelOn && odrXl === LSM6DSV_ODR_1HZ875) || (gyroOn && odrG === LSM6DSV_ODR_1HZ875)) {
+    issues.push({
+      code: 'lsm6dsv-rate-undefined-on-firmware',
+      message:
+        'This firmware runs the LSM6DSV in high-performance mode, which has no 1.875 Hz rate ' +
+        '(the gyro has none at all), so the rate the sensor records at is undefined. Choose ' +
+        '7.5 Hz or faster.',
     });
   }
   return issues;
