@@ -121,7 +121,12 @@ type Triple = { raw: number[]; cal: number[]; units: string };
 
 const AXES = ['X', 'Y', 'Z'] as const;
 
-function compareTriple(ours: Triple, java: Map<string, { raw: number; cal: number }>, prefix: string, what: string): void {
+function compareTriple(
+  ours: Triple,
+  java: Map<string, { raw: number; cal: number }>,
+  prefix: string,
+  what: string,
+): void {
   AXES.forEach((axis, i) => {
     const j = java.get(`${prefix}_${axis}`)!;
     expect(ours.raw[i], `${what} ${prefix}_${axis} raw`).toBe(j.raw);
@@ -231,7 +236,8 @@ describe('Verisense stream payloads decode as the Java driver decodes them (DEV-
             let from = 0;
             mine = java.map((j) => {
               const at = mine.findIndex(
-                (t, i) => i >= from && t.raw.every((v, k) => v === j.get(`${prefix}_${AXES[k]}`)!.raw),
+                (t, i) =>
+                  i >= from && t.raw.every((v, k) => v === j.get(`${prefix}_${AXES[k]}`)!.raw),
               );
               expect(at, `block ${b} gyro reading Java kept`).toBeGreaterThanOrEqual(0);
               from = at + 1;
@@ -241,7 +247,8 @@ describe('Verisense stream payloads decode as the Java driver decodes them (DEV-
           expect(mine, `block ${b} ${stream}`).toHaveLength(java.length);
           java.forEach((j, s) => {
             compareTriple(mine[s], j, prefix, `block ${b} ${stream} ${s}`);
-            const unit = stream === 'accel' ? 'm/(s^2)' : stream === 'gyro' ? 'deg/s' : 'local_flux';
+            const unit =
+              stream === 'accel' ? 'm/(s^2)' : stream === 'gyro' ? 'deg/s' : 'local_flux';
             expect(j.get(`${prefix}_X`)!.unit).toBe(unit);
             // The SDK spells the accel unit 'm/s^2'; the mag is now Java's local_flux.
             if (stream === 'mag') expect(mine[s].units).toBe(unit);

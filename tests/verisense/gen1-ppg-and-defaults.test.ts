@@ -16,13 +16,21 @@ import {
 } from '../../src/devices/verisense/sensors/SensorPPG.js';
 import { SensorLIS2DW12 } from '../../src/devices/verisense/sensors/SensorLIS2DW12.js';
 import { SensorLSM6DSV } from '../../src/devices/verisense/sensors/SensorLSM6DSV.js';
-import { CalibSensorId, parseCalibrationBlob, serializeCalibrationBlob } from '../../src/devices/verisense/calibration.js';
+import {
+  CalibSensorId,
+  parseCalibrationBlob,
+  serializeCalibrationBlob,
+} from '../../src/devices/verisense/calibration.js';
 import {
   VERISENSE_DEFAULT_CALIBRATION_WARNING,
   buildDefaultVerisenseCalibrationSet,
   defaultVerisenseImuCalibration,
 } from '../../src/devices/verisense/calibrationDefaults.js';
-import { ASM_COMMAND, ASM_PROPERTY, type AsmProperty } from '../../src/devices/verisense/constants.js';
+import {
+  ASM_COMMAND,
+  ASM_PROPERTY,
+  type AsmProperty,
+} from '../../src/devices/verisense/constants.js';
 import { VerisenseBleDevice } from '../../src/devices/verisense/VerisenseClient.js';
 import type { StreamPacket } from '../../src/devices/verisense/VerisenseTypes.js';
 import {
@@ -101,7 +109,9 @@ describe('1st-generation PPG (DEV-1633)', () => {
 
   it('keeps the channels in red, IR, green, blue order', () => {
     const s = new SensorPPG();
-    s.applyOperationalConfig(op({ 2: VERISENSE_PPG_CHANNEL_BITS.RED | VERISENSE_PPG_CHANNEL_BITS.GREEN }));
+    s.applyOperationalConfig(
+      op({ 2: VERISENSE_PPG_CHANNEL_BITS.RED | VERISENSE_PPG_CHANNEL_BITS.GREEN }),
+    );
     expect(Object.keys(s.parsePayload(new Uint8Array(6))[0])).toEqual(['RED', 'GREEN']);
     s.applyOperationalConfig(op({ 2: 0x74 }));
     expect(Object.keys(s.parsePayload(new Uint8Array(12))[0])).toEqual([
@@ -147,14 +157,20 @@ describe('1st-generation PPG (DEV-1633)', () => {
       ._handleStreamingPayload;
 
     // One red sample, 16 bytes of LED currents, a CRC (stripped, not checked here)
-    handle.call(v, Uint8Array.from([4, 0, 0, 0, 0x04, 0x00, 0x00, ...new Array(16).fill(0x7f), 0, 0]));
+    handle.call(
+      v,
+      Uint8Array.from([4, 0, 0, 0, 0x04, 0x00, 0x00, ...new Array(16).fill(0x7f), 0, 0]),
+    );
     expect(packets[0].decoded).toHaveLength(1);
     expect((packets[0].decoded as Array<{ RED: { raw: number } }>)[0].RED.raw).toBe(262144);
     // The packet's raw payload is still everything after the header
     expect(packets[0].rawPayload).toHaveLength(3 + 16);
 
     // shimmer-host-core: a PPG frame cut to 21 bytes is refused
-    handle.call(v, new Uint8Array(21).fill(0).map((_, i) => (i === 0 ? 4 : 0)));
+    handle.call(
+      v,
+      new Uint8Array(21).fill(0).map((_, i) => (i === 0 ? 4 : 0)),
+    );
     expect(packets[1].decoded).toEqual([]);
     expect(v.ppg.blockErrors).toBe(1);
     expect(v.ppg.lastBlockError).toMatch(/too short for the 16 bytes of LED currents/);
@@ -174,7 +190,12 @@ describe('1st-generation PPG (DEV-1633)', () => {
 
   it('exports the channel table and the LED-current length', () => {
     expect(sdk.VERISENSE_PPG_CHANNELS).toEqual(['RED', 'IR', 'GREEN', 'BLUE']);
-    expect(sdk.VERISENSE_PPG_CHANNEL_BITS).toEqual({ RED: 0x20, IR: 0x10, GREEN: 0x40, BLUE: 0x04 });
+    expect(sdk.VERISENSE_PPG_CHANNEL_BITS).toEqual({
+      RED: 0x20,
+      IR: 0x10,
+      GREEN: 0x40,
+      BLUE: 0x04,
+    });
     expect(sdk.VERISENSE_PPG_STREAM_LED_CURRENT_BYTES).toBe(16);
   });
 });
@@ -237,7 +258,11 @@ describe('Verisense default calibration with no blob (DEV-1633)', () => {
     for (let fsXl = 0; fsXl < 4; fsXl++) {
       const [d, b] = both(op({ 1: 0x60, 18: (fsXl << 4) | 3, 19: 3 }), 0x02);
       expectTripleClose(d, b, 1e-6);
-      expectTripleClose(d, [-2345 / ACCEL_SENS[fsXl], 3456 / ACCEL_SENS[fsXl], 1234 / ACCEL_SENS[fsXl]]);
+      expectTripleClose(d, [
+        -2345 / ACCEL_SENS[fsXl],
+        3456 / ACCEL_SENS[fsXl],
+        1234 / ACCEL_SENS[fsXl],
+      ]);
     }
     for (let fsG = 0; fsG < 5; fsG++) {
       const [d, b] = both(op({ 1: 0x60, 18: 3, 19: (fsG << 4) | 3 }), 0x01);
@@ -340,7 +365,12 @@ function javaFrame(name: string, index: number): Uint8Array {
     .split(/\r?\n/)
     .find((l) => l.startsWith(`BLOCK\t${name}\t${index}\t`))!;
   const payload = unhex(line.split('\t')[3]);
-  return Uint8Array.from([STREAM_FRAME_HEADER, payload.length & 0xff, payload.length >> 8, ...payload]);
+  return Uint8Array.from([
+    STREAM_FRAME_HEADER,
+    payload.length & 0xff,
+    payload.length >> 8,
+    ...payload,
+  ]);
 }
 
 describe('VerisenseBleDevice with no calibration read (DEV-1633)', () => {
