@@ -191,6 +191,28 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
       [1, 'Enabled'],
     ],
   },
+  // GEN_CFG_3 bit 6 (DEV-1629). Was PPG_VIA_HUB, reserved from 2.01.000 and
+  // never written by a released host. The firmware acts on it only on a
+  // second-generation Pulse+ from 2.02.000, with a green, IR or red channel
+  // enabled: see verisensePpgBothPdsActive (hubPpg.ts).
+  {
+    key: 'PPG_BOTH_PDS',
+    label: 'PPG Both Photodiodes',
+    desc:
+      'Pulse+ (SR68-9/10), firmware 2.02.000 or later: record both photodiodes of each ' +
+      'enabled PPG colour, six values a sample with all three instead of three: green on ' +
+      'PD1 and PD3, IR and red on PD2 and PD1. The second of each is not gain-regulated and ' +
+      'can read full scale. With the hub algorithm or the firmware-run PPG, at either rate. ' +
+      'Ignored by earlier firmware',
+    kind: 'bit',
+    index: OP_IDX.GEN_CFG_3,
+    shift: 6,
+    width: 1,
+    options: [
+      [0, 'Disabled'],
+      [1, 'Enabled'],
+    ],
+  },
   {
     key: 'MAG_EN',
     label: 'Magnetometer',
@@ -1321,10 +1343,11 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   // editable field here.
   // AMBIENT_LIGHT_EN / SKIN_TEMP_EN / ALGO_HUB_EN are sensor enables and are
   // rendered as checkboxes (see VERISENSE_SENSOR_ENABLE_FIELDS), not here.
-  // GEN_CFG_3 bit 6 is reserved (was PPG_VIA_HUB): the MAX86176 is hardwired to
-  // the hub, so raw PPG always arrives under the PPG sensor id (4) when a PPG
-  // channel is enabled, and the algorithm output under id 8 when ALGO_HUB_EN is
-  // set - no routing bit is needed.
+  // GEN_CFG_3 bit 6 was PPG_VIA_HUB: the MAX86176 is hardwired to the hub, so
+  // raw PPG always arrives under the PPG sensor id (4) when a PPG channel is
+  // enabled, and the algorithm output under id 8 when ALGO_HUB_EN is set - no
+  // routing bit is needed. From 2.02.000 the bit is PPG_BOTH_PDS (DEV-1629),
+  // above.
   {
     key: 'LIGHT_GAIN_INDEX',
     label: 'Light Gain',
@@ -2073,6 +2096,8 @@ export const VERISENSE_OPERATIONAL_FIELD_GROUPS: readonly VerisenseOperationalFi
       keys: [
         // The alternative to the hub's algorithm on the same hardware (DEV-1624).
         'PPG_FW_CONTROL',
+        // Both photodiodes per PPG colour, either way (DEV-1629).
+        'PPG_BOTH_PDS',
         'ALGO_OP_MODE',
         'ALGO_REPORT_MODE',
         'ALGO_REPORT_PERIOD',

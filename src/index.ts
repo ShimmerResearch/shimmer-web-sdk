@@ -1457,6 +1457,14 @@ export {
   verisensePpgFwControlActive,
   verisenseHubPpgFwControl,
   decodeVerisensePpgFwControlHeader,
+  // Both photodiodes per colour (DEV-1629)
+  VERISENSE_PPG_BOTH_PDS_BIT,
+  VERISENSE_PPG_BOTH_PDS_MIN_FW,
+  VERISENSE_HUB_PPG_PHOTODIODES,
+  supportsVerisensePpgBothPds,
+  verisensePpgBothPdsActive,
+  verisenseHubPpgBothPds,
+  decodeVerisensePpgBothPdsHeader,
 } from './devices/verisense/hubPpg.js';
 export type {
   VerisenseHubPpgChannel,

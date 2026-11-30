@@ -6,6 +6,7 @@
  * | Firmware   | Block data (after the sensor id and the 3-byte end tick) |
  * |------------|-----------------------------------------------------------|
  * | >= 2.2.0   | `[count:u8]`, then `count` samples, each an **i24** LE for every **enabled** channel of green, IR, red, in that order (3, 6 or 9 bytes) |
+ * | >= 2.2.0 with `PPG_BOTH_PDS` | the same, but **two** i24 per enabled channel, its first photodiode then its second (6, 12 or 18 bytes; DEV-1629, below) |
  * | <  2.2.0   | `N` samples x 9 bytes (three u24 LE words), no count; all three whichever are enabled |
  *
  * The enables are GEN_CFG_1 (operational-config byte 2): green 0x40, red 0x20,
@@ -382,4 +383,137 @@ export function decodeVerisensePpgFwControlHeader(
       RED: max86176LedMa(header[HEADER.LED_DRIVE_RED], ranges >> 4),
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Both photodiodes of each colour (DEV-1629)
+// ---------------------------------------------------------------------------
+//
+// The MAX86176 measures each LED on two photodiodes, and the hub's frame
+// carries six words: green PD1, green PD3, IR PD2, IR PD1, red PD2, red PD1.
+// From 2.2.0 the hub PPG block records each LED's first, the one gain control
+// regulates (DEV-1619). On a second-generation Pulse+ from firmware 2.2.0,
+// GEN_CFG_3 (operational-config byte 4) bit 6, `PPG_BOTH_PDS`, adds each
+// enabled colour's second photodiode straight after its first: green PD1 then
+// PD3, IR PD2 then PD1, red PD2 then PD1, each an i24. With all three that is
+// 18 bytes a sample. The second photodiode is not regulated, so it can sit at
+// full scale (VERISENSE_HUB_PPG_FULL_SCALE).
+//
+// The block carries no flag of its own: a streaming host knows from the op
+// config it read and the firmware it was told, and stored data from payload
+// header byte 29 (a copy of GEN_CFG_3). It applies to the hub's raw PPG and to
+// the firmware-controlled PPG alike, at either rate. Earlier firmware ignores
+// the bit, which was `PPG_VIA_HUB` and never written by a released host.
+//
+// HARDWARE-VERIFY: taken from verisense-firmware DEV-1629 (PR #739) and its
+// test vectors; nothing has been streamed through this SDK with the bit set.
+
+/** GEN_CFG_3 (operational-config byte 4, payload header byte 29) bit 6: `PPG_BOTH_PDS`. */
+export const VERISENSE_PPG_BOTH_PDS_BIT = 0x40;
+
+/**
+ * The first firmware that acts on `PPG_BOTH_PDS`: verisense-firmware 2.02.000,
+ * the same release as DEV-1593, DEV-1619 and DEV-1624.
+ */
+export const VERISENSE_PPG_BOTH_PDS_MIN_FW: VerisenseFirmwareVersion = {
+  major: 2,
+  minor: 2,
+  internal: 0,
+};
+
+/**
+ * Each colour's two photodiodes, in the order a block with `PPG_BOTH_PDS`
+ * carries them: first the one gain control regulates, which is also the one
+ * recorded without the bit, then the other.
+ */
+export const VERISENSE_HUB_PPG_PHOTODIODES: Readonly<
+  Record<VerisenseHubPpgChannel, readonly [string, string]>
+> = Object.freeze({
+  GREEN: Object.freeze(['PD1', 'PD3'] as const),
+  IR: Object.freeze(['PD2', 'PD1'] as const),
+  RED: Object.freeze(['PD2', 'PD1'] as const),
+});
+
+/**
+ * Whether the firmware acts on `PPG_BOTH_PDS` (from
+ * {@link VERISENSE_PPG_BOTH_PDS_MIN_FW}). A firmware version that is unknown
+ * is taken as older.
+ */
+export function supportsVerisensePpgBothPds(
+  fw: Partial<VerisenseFirmwareVersion> | null | undefined,
+): boolean {
+  if (!fw) return false;
+  return compareVerisenseFirmwareVersion(fw, VERISENSE_PPG_BOTH_PDS_MIN_FW) >= 0;
+}
+
+/** The rule on a GEN_CFG_3 / GEN_CFG_1 pair, the hardware aside. */
+function ppgBothPdsFromBytes(
+  genCfg3: number,
+  genCfg1: number,
+  fw: Partial<VerisenseFirmwareVersion> | null | undefined,
+): boolean {
+  return (
+    supportsVerisensePpgBothPds(fw) &&
+    (genCfg3 & VERISENSE_PPG_BOTH_PDS_BIT) !== 0 &&
+    (genCfg1 & HUB_PPG_CHANNEL_MASK) !== 0
+  );
+}
+
+/**
+ * For a hub PPG decoder, whose hardware is already known to be a
+ * second-generation Pulse+: whether each sample of a hub PPG block carries both
+ * photodiodes of each enabled colour under this operational config and
+ * firmware (`PPG_BOTH_PDS`, firmware 2.2.0 or later, green, IR or red
+ * enabled). Unknown firmware, or a config too short to hold GEN_CFG_3, gives
+ * false.
+ */
+export function verisenseHubPpgBothPds(
+  opConfig: ArrayLike<number> | null | undefined,
+  fw: Partial<VerisenseFirmwareVersion> | null | undefined,
+): boolean {
+  if (!opConfig || opConfig.length <= OP_IDX.GEN_CFG_3) return false;
+  return ppgBothPdsFromBytes(opConfig[OP_IDX.GEN_CFG_3], opConfig[OP_IDX.GEN_CFG_1], fw);
+}
+
+/**
+ * The same for a host that does not know the hardware: also false off a
+ * second-generation Pulse+ (SR68-9/10), or when the hardware is unknown.
+ */
+export function verisensePpgBothPdsActive(
+  opConfig: ArrayLike<number> | null | undefined,
+  fw: Partial<VerisenseFirmwareVersion> | null | undefined,
+  hardware: VerisenseHardwareRevisionSource | null | undefined,
+): boolean {
+  const hw = getVerisenseHardwareRevision(hardware);
+  if (!hw || !isHubPulsePlus(hw.major, hw.minor)) return false;
+  return verisenseHubPpgBothPds(opConfig, fw);
+}
+
+/**
+ * Read a stored payload's header for `PPG_BOTH_PDS` (DEV-1629): true when its
+ * hub PPG blocks carry both photodiodes of each enabled colour. `header`
+ * starts at payload header byte 0 (`PAYLOAD_INDEX`) and must reach byte 29.
+ *
+ * True means all of these:
+ * - firmware 2.2.0 or later (header bytes 6..9);
+ * - a second-generation Pulse+ (bytes 15 and 16);
+ * - byte 29, a copy of GEN_CFG_3, with bit 6 set;
+ * - green, IR or red in byte 17.
+ *
+ * Earlier firmware copies the bit into byte 29 without acting on it, so its
+ * payloads never count. A header too short to hold byte 29 gives false.
+ */
+export function decodeVerisensePpgBothPdsHeader(
+  header: ArrayLike<number> | null | undefined,
+): boolean {
+  if (!header || header.length <= HEADER.GEN_CFG_3) return false;
+  if (!isHubPulsePlus(header[HEADER.HW_MAJOR] & 0xff, header[HEADER.HW_MINOR] & 0xff)) {
+    return false;
+  }
+  const fw: VerisenseFirmwareVersion = {
+    major: header[HEADER.FW_MAJOR] & 0xff,
+    minor: header[HEADER.FW_MINOR] & 0xff,
+    internal: (header[HEADER.FW_INTERNAL] & 0xff) | ((header[HEADER.FW_INTERNAL + 1] & 0xff) << 8),
+  };
+  return ppgBothPdsFromBytes(header[HEADER.GEN_CFG_3], header[HEADER.CHANNEL_ENABLES], fw);
 }
