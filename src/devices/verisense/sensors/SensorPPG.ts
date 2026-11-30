@@ -4,6 +4,8 @@ import { OP_IDX } from '../constants.js';
 import { formatVerisenseFirmwareVersion, type VerisenseFirmwareVersion } from '../protocolUtils.js';
 import {
   VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
+  VERISENSE_PPG_SMP_AVE,
+  VERISENSE_PPG_SR_HZ,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
   verisenseHubPpgBothPds,
@@ -115,11 +117,6 @@ export class SensorPPG extends SensorBase {
   private readonly adcBitShift = [2 ** 7, 2 ** 6, 2 ** 5, 2 ** 4];
   adcResolutionIndex = 0; // 0..3
 
-  /** PPG_SR code → base sampling rate in Hz (op byte PPG_MODE_CONFIG2 bits 4:2). */
-  private readonly PPG_SR_HZ = [50, 100, 200, 400, 800, 1000, 1600, 3200];
-  /** SMP_AVE code → FIFO sample-averaging factor (op byte PPG_FIFO_CONFIG bits 7:5). */
-  private readonly SMP_AVE_FACTOR = [1, 2, 4, 8, 16, 32, 32, 32];
-
   constructor() {
     super();
     this.samplingRateHz = DEFAULT_SAMPLING_RATE_HZ;
@@ -166,8 +163,9 @@ export class SensorPPG extends SensorBase {
   /**
    * True in hub mode when the applied config runs the PPG under the firmware's
    * control on the reported firmware (DEV-1624, `PPG_FW_CONTROL`): the rate is
-   * then 25 Hz whatever `PPG_SR` says, and there is no algorithm output (id 8).
-   * The block layout is unchanged. Unknown firmware gives false.
+   * then `PPG_SR` / `SMP_AVE` as the firmware steps it down, up to 200 Hz, and
+   * there is no algorithm output (id 8). The block layout is unchanged. Unknown
+   * firmware gives false.
    */
   get fwPpgControl(): boolean {
     return this.hubMode && verisenseHubPpgFwControl(this.opConfig, this.firmwareVersion);
@@ -353,9 +351,10 @@ export class SensorPPG extends SensorBase {
 
   private updateSamplingRate(): void {
     if (this.hubMode) {
-      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, but 25 Hz
-      // again when the firmware runs the PPG (PPG_FW_CONTROL, DEV-1624). Not
-      // the 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612).
+      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, not the
+      // 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612). When the firmware runs
+      // the PPG (PPG_FW_CONTROL, DEV-1624) it is that rule again, stepped down
+      // to at most 200 Hz as the firmware does it.
       this.samplingRateHz = verisenseHubPpgRateHz(this.opConfig, this.firmwareVersion);
       return;
     }
@@ -368,8 +367,8 @@ export class SensorPPG extends SensorBase {
 
     const srCode = ((op[OP_IDX.PPG_MODE_CONFIG2] ?? 0) >> 2) & 0x07;
     const smpAveCode = ((op[OP_IDX.PPG_FIFO_CONFIG] ?? 0) >> 5) & 0x07;
-    const baseHz = this.PPG_SR_HZ[srCode];
-    const aveFactor = this.SMP_AVE_FACTOR[smpAveCode] ?? 1;
+    const baseHz = VERISENSE_PPG_SR_HZ[srCode];
+    const aveFactor = VERISENSE_PPG_SMP_AVE[smpAveCode] ?? 1;
 
     // The MAX86xxx averages SMP_AVE samples into one FIFO entry, so the streamed
     // output rate is the base PPG_SR divided by the averaging factor.

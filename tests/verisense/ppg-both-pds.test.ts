@@ -190,12 +190,12 @@ describe('id-4 decode: the rest of the rule', () => {
     }
   });
 
-  it('a 200 Hz block with both photodiodes is still 25 or 200 Hz by PPG_SR, and fw control is 25 Hz', () => {
+  it('a 200 Hz block with both photodiodes is still 25 or 200 Hz by PPG_SR, and fw control is PPG_SR / SMP_AVE', () => {
     expect(verisenseHubPpgRateHz(opWith(BOTH, GREEN | IR | RED, 2), FW_2_2_0)).toBe(200);
     expect(verisenseHubPpgRateHz(opWith(BOTH, GREEN | IR | RED, 0), FW_2_2_0)).toBe(25);
-    // PPG_FW_CONTROL (bit 7) with the bit: 25 Hz, both photodiodes.
+    // PPG_FW_CONTROL (bit 7) with the bit: PPG_SR / SMP_AVE (DEV-1624, V9: 200 / 1), both photodiodes.
     const fwCtl = opWith(0x80 | BOTH, GREEN | IR | RED, 2);
-    expect(verisenseHubPpgRateHz(fwCtl, FW_2_2_0)).toBe(25);
+    expect(verisenseHubPpgRateHz(fwCtl, FW_2_2_0)).toBe(200);
     expect(verisenseHubPpgBothPds(fwCtl, FW_2_2_0)).toBe(true);
   });
 
