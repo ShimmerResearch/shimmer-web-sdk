@@ -129,6 +129,22 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **ExG gain setting 7 reads as -1, as the Java driver reads it** (DEV-1635). Setting 7 (CHnSET bits 6:4) is not a gain the ADS1292R defines. The Java driver's `SensorEXG.convertEXGGainSettingToValue` answers -1 for it, and `ShimmerObject.buildMsg` divides by that, so such a channel calibrates at gain 1 with its sign inverted. shimmer-host-core does the same (`ExgChip::gain`, `exg_millivolts_per_count`). The SDK used the chip's default gain, 6, instead.
+  - **This changes the output** for a channel whose bank holds setting 7: its millivolts are now -6 times what they were, matching Consensys. No preset writes 7, so only a bank set by hand to it is affected.
+  - `summariseExgCalibration` and the clients' `calibrationInfo.exg` report its gain as -1, as `decodeExgRegisters` already did. A bank not yet read still assumes gain 6, the chip default.
+- **The reference electrodes offered follow the ExG mode** (DEV-1635). The `referenceElectrode` knob offered the driver's "All" list (Fixed Potential, Inverse of Ch1, Inverse Wilson CT, 3-Ch Single-ended) whatever the chips were configured as. The driver offers a list by mode (`ShimmerObject.checkWhichExgRefElectrodeValuesToUse`, lists at `SensorEXG.java:119-130`):
+  - ECG: Inverse Wilson CT or Fixed Potential;
+  - EMG: Fixed Potential or Inverse of Ch1;
+  - test signal: Test Signal (0);
+  - respiration: Fixed Potential;
+  - three unipolar inputs: Fixed Potential or Inverse of Ch1+Ch2 (5);
+  - anything else: the "All" list.
+
+  `exgKnobOptions('referenceElectrode', banks)` now gives the mode's list, and `updateExgSetting` refuses a value the mode does not offer, as shimmer-host-core refuses it. `exgReferenceElectrodeOptions(banks, enabledSensors?)` takes the sensor bitmap too, for the driver's resolution gate. `detectExgReferenceMode` is `detectExgPreset` with the driver's three-unipolar check added, and `REFERENCE_ELECTRODE_OPTIONS_BY_MODE` holds the six lists. A stored value is never changed: the driver would replace one its mode does not offer with the first option, but this SDK only refuses to write one.
+  - **Checked and already right:** an ExG knob edit leaves each bank it touches as the driver's `generateExgByteArray` regenerates it (`ExGConfigBytesDetails.java:487-525`), which shimmer-host-core writes as `(register & KEPT) | MUST_BE_ON`. Every bit no setting covers is one the must-be rule forces on or clears, so keeping the other bits and re-applying the must-be bits is the same thing, and each knob regenerates the chips the driver's setter does. A test now pins that, from banks full of stray bits.
+  - **`shimmer-host-core` needs nothing:** it already does this (`exg.rs`: the per-mode `REFERENCE_ELECTRODE` lists and `reference_electrode`, the `KEPT`/`MUST_BE_ON` regeneration in `Chips::write`; `sensors.rs`: `ExgChip::gain`).
+  - Version 0.5.33, for vendoring into Shimmer Capture web; no release is meant to follow on its own.
+
 - **Second-generation hub PPG is timed at the hub's rate** (DEV-1612). `SensorPPG` gave the hub PPG (sensor id 4 on an SR68-9/10) the first-generation rate, the `PPG_SR` table divided by `SMP_AVE`, which the hub does not follow. A blank configuration read as 50 Hz against the hub's 25, so each block's samples were spread twice as far back from its end tick as they were taken, consecutive blocks overlapped on the time axis, and stream loss was measured against the wrong rate.
   - **Now:** 25 Hz, or 200 Hz on firmware 2.2.0 or later with `PPG_SR` (bits 4..2 of operational-config byte 60) at 2 or more. Earlier firmware ignores `PPG_SR` on the hub and runs at about 25 Hz whatever it holds. Samples are placed back from the block's end tick at that rate.
   - `verisenseHubPpgRateHz(op, fw)` is the rule, with `VERISENSE_HUB_PPG_RATE_HZ`, `VERISENSE_HUB_PPG_FAST_RATE_HZ` and `VERISENSE_HUB_PPG_FAST_MIN_PPG_SR`. The decoder applies it whichever of the operational config, the hub mode and the firmware version arrives last.
