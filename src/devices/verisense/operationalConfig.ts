@@ -179,9 +179,10 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
     desc:
       'Pulse+ (SR68-9/10), firmware 2.02.000 or later: the firmware runs the PPG itself, ' +
       'with no hub algorithm, using PPG MA Default, the two PPG MA Max fields, PPG AGC ' +
-      'Target %, PPG MA LED Pilot and Proximity/AGC Mode (a 0 there is used as 0). Always ' +
-      '25 Hz; no heart rate or SpO2. Needs a green, IR or red channel. Ignored while ' +
-      'Algorithm Hub is on, and by earlier firmware',
+      'Target %, PPG MA LED Pilot and Proximity/AGC Mode (a 0 there is used as 0). Runs at ' +
+      'PPG Sample Rate / PPG Sample Averaging, up to 200 Hz: a faster setting runs at a ' +
+      'lower Sample Rate. No heart rate or SpO2. Needs a green, IR or red channel. Ignored ' +
+      'while Algorithm Hub is on, and by earlier firmware',
     kind: 'bit',
     index: OP_IDX.GEN_CFG_3,
     shift: 7,
@@ -1131,7 +1132,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'SMP_AVE',
     label: 'PPG Sample Averaging',
-    desc: 'FIFO sample averaging',
+    desc:
+      'FIFO sample averaging. With PPG Run by Firmware the PPG rate is PPG Sample Rate ' +
+      'divided by this, up to 200 Hz',
     kind: 'bit',
     index: OP_IDX.PPG_FIFO_CONFIG,
     shift: 5,
@@ -1165,7 +1168,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_SR',
     label: 'PPG Sample Rate',
-    desc: 'PPG sample rate',
+    desc:
+      'PPG sample rate. With PPG Run by Firmware the PPG rate is this divided by PPG ' +
+      'Sample Averaging, up to 200 Hz: a faster pair runs at a lower Sample Rate',
     kind: 'bit',
     index: OP_IDX.PPG_MODE_CONFIG2,
     shift: 2,

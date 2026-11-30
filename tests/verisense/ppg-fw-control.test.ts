@@ -2,12 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { SensorPPG } from '../../src/devices/verisense/sensors/SensorPPG.js';
 import {
   VERISENSE_PPG_FW_CONTROL_BIT,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLK_HZ,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLOCKS,
   VERISENSE_PPG_FW_CONTROL_MIN_FW,
+  VERISENSE_PPG_SMP_AVE,
+  VERISENSE_PPG_SR_HZ,
   decodeVerisensePpgFwControlHeader,
   supportsVerisensePpgFwControl,
   verisenseHubPpgFwControl,
   verisenseHubPpgRateHz,
   verisensePpgFwControlActive,
+  verisensePpgFwControlRate,
 } from '../../src/devices/verisense/hubPpg.js';
 import {
   VERISENSE_OPERATIONAL_FIELD_GROUPS,
@@ -41,9 +46,11 @@ import * as sdk from '../../src/index.js';
 // DEV-1624: the firmware-controlled Pulse+ PPG. GEN_CFG_3 (op byte 4) bit 7,
 // PPG_FW_CONTROL, from firmware 2.2.0 on a second-generation Pulse+, with a
 // green/IR/red channel enabled and ALGO_HUB_EN clear: the nRF runs the
-// MAX86176 itself, at 25 Hz whatever PPG_SR says, with no algorithm (no id 8).
-// Stored payloads record it in header byte 29 (a copy of GEN_CFG_3) and the
-// LED drive in header bytes 23..27. The vectors are the host spec's V1..V6.
+// MAX86176 itself, with no algorithm (no id 8), at the first-generation rate,
+// PPG_SR / SMP_AVE, stepped down to at most 200 Hz. Stored payloads record it
+// in header byte 29 (a copy of GEN_CFG_3), the PPG_SR run and SMP_AVE in
+// header bytes 21 and 22, and the LED drive in header bytes 23..27. The
+// vectors are the host spec's: V1..V6 for the header, V7..V15 for the rate.
 
 const u24 = (v: number): number[] => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
 
@@ -67,14 +74,18 @@ const read = (op: Uint8Array, key: string) => readVerisenseOperationalFieldValue
 const write = (op: Uint8Array, key: string, v: number) =>
   writeVerisenseOperationalFieldValue(op, field(key), v);
 
-/** A blank v9 op config with GEN_CFG_3, the channel enables and PPG_SR set. */
-function opWith(genCfg3: number, channels = GREEN | RED | IR, ppgSr = 0): Uint8Array {
+/** A blank v9 op config with GEN_CFG_3, the channel enables, PPG_SR and SMP_AVE set. */
+function opWith(genCfg3: number, channels = GREEN | RED | IR, ppgSr = 0, smpAve = 0): Uint8Array {
   const op = createBlankVerisenseOperationalConfig();
   op[OP_IDX.GEN_CFG_1] = channels;
   op[OP_IDX.GEN_CFG_3] = genCfg3;
   op[OP_IDX.PPG_MODE_CONFIG2] = (ppgSr & 0x07) << 2;
+  op[OP_IDX.PPG_FIFO_CONFIG] = (smpAve & 0x07) << 5;
   return op;
 }
+
+/** Not in the mode: no LED drive and no rate. */
+const INACTIVE = { active: false, ledMa: null, rateHz: null };
 
 /**
  * A stored payload header (from payload header byte 0, PAYLOAD_INDEX), 36 bytes
@@ -85,6 +96,8 @@ function header(opts: {
   byte29: number;
   leds?: readonly number[]; // bytes 23..27
   byte17?: number;
+  byte21?: number; // PPG_MODE_CONFIG2: the PPG_SR run in bits 4..2
+  byte22?: number; // PPG_FIFO_CONFIG: SMP_AVE in bits 7..5
   hw?: { major: number; minor: number };
 }): Uint8Array {
   const h = new Uint8Array(36);
@@ -95,50 +108,58 @@ function header(opts: {
   h[15] = opts.hw?.major ?? 68;
   h[16] = opts.hw?.minor ?? 10;
   h[17] = opts.byte17 ?? 0x70; // G, R and IR
+  h[21] = opts.byte21 ?? 0;
+  h[22] = opts.byte22 ?? 0;
   h.set(opts.leds ?? [0, 0, 0, 0, 0], 23);
   h[29] = opts.byte29;
   return h;
 }
 
+// V1..V6 leave header bytes 21 and 22 at 0: PPG_SR 50 Hz, SMP_AVE 1, so an
+// active payload is 50 Hz (V8).
 describe('payload header: the host spec vectors (DEV-1624)', () => {
   it('V1: 2.2.0, byte 29 0x82, 50 50 50 00 00: active, 10.0 mA each', () => {
     const r = decodeVerisensePpgFwControlHeader(
       header({ fw: FW_2_2_0, byte29: 0x82, leds: [0x50, 0x50, 0x50, 0x00, 0x00] }),
     );
-    expect(r).toEqual({ active: true, ledMa: { GREEN: 10.0, IR: 10.0, RED: 10.0 } });
+    expect(r).toEqual({ active: true, ledMa: { GREEN: 10.0, IR: 10.0, RED: 10.0 }, rateHz: 50 });
   });
 
   it('V2: 2.2.0, byte 29 0x82, A0 00 A0 00 11: active, green 40.0, IR 0.0, red 40.0 mA', () => {
     const r = decodeVerisensePpgFwControlHeader(
       header({ fw: FW_2_2_0, byte29: 0x82, leds: [0xa0, 0x00, 0xa0, 0x00, 0x11] }),
     );
-    expect(r).toEqual({ active: true, ledMa: { GREEN: 40.0, IR: 0.0, RED: 40.0 } });
+    expect(r).toEqual({ active: true, ledMa: { GREEN: 40.0, IR: 0.0, RED: 40.0 }, rateHz: 50 });
   });
 
   it('V3: 2.2.0, byte 29 0x82, FF FF FF 00 3F: active, 127.5 mA each', () => {
     const r = decodeVerisensePpgFwControlHeader(
       header({ fw: FW_2_2_0, byte29: 0x82, leds: [0xff, 0xff, 0xff, 0x00, 0x3f] }),
     );
-    expect(r).toEqual({ active: true, ledMa: { GREEN: 127.5, IR: 127.5, RED: 127.5 } });
+    expect(r).toEqual({
+      active: true,
+      ledMa: { GREEN: 127.5, IR: 127.5, RED: 127.5 },
+      rateHz: 50,
+    });
   });
 
   it('V4: 2.2.0, byte 29 0xA2 (ALGO_HUB_EN set): not active, the algorithm wins', () => {
     const r = decodeVerisensePpgFwControlHeader(
       header({ fw: FW_2_2_0, byte29: 0xa2, leds: [0, 0, 0, 0, 0] }),
     );
-    expect(r).toEqual({ active: false, ledMa: null });
+    expect(r).toEqual(INACTIVE);
   });
 
   it('V5: 2.1.5, byte 29 0x82, 50 50 50 00 00: not active, older firmware; drive not decoded', () => {
     const r = decodeVerisensePpgFwControlHeader(
       header({ fw: FW_2_1_5, byte29: 0x82, leds: [0x50, 0x50, 0x50, 0x00, 0x00] }),
     );
-    expect(r).toEqual({ active: false, ledMa: null });
+    expect(r).toEqual(INACTIVE);
   });
 
   it('V6: 2.2.0, byte 29 0x82, header byte 17 0x00: not active, no PPG channel', () => {
     const r = decodeVerisensePpgFwControlHeader(header({ fw: FW_2_2_0, byte29: 0x82, byte17: 0 }));
-    expect(r).toEqual({ active: false, ledMa: null });
+    expect(r).toEqual(INACTIVE);
   });
 });
 
@@ -170,7 +191,7 @@ describe('payload header: the rest of the rule', () => {
         decodeVerisensePpgFwControlHeader(
           header({ fw: FW_2_2_0, byte29: 0x80, byte17: other, leds }),
         ),
-      ).toEqual({ active: false, ledMa: null });
+      ).toEqual(INACTIVE);
     }
   });
 
@@ -199,19 +220,16 @@ describe('payload header: the rest of the rule', () => {
     expect(on({ major: 68, minor: 9 }).active).toBe(true);
     expect(on({ major: 68, minor: 10 }).active).toBe(true);
     // A first-gen Pulse+ keeps its own PPG settings in bytes 21..27.
-    expect(on({ major: 68, minor: 8 })).toEqual({ active: false, ledMa: null });
-    expect(on({ major: 61, minor: 6 })).toEqual({ active: false, ledMa: null });
-    expect(on({ major: 0, minor: 0 })).toEqual({ active: false, ledMa: null });
+    expect(on({ major: 68, minor: 8 })).toEqual(INACTIVE);
+    expect(on({ major: 61, minor: 6 })).toEqual(INACTIVE);
+    expect(on({ major: 0, minor: 0 })).toEqual(INACTIVE);
   });
 
   it('a header too short to hold byte 29, or none, is not active', () => {
     const full = header({ fw: FW_2_2_0, byte29: 0x82, leds });
     expect(decodeVerisensePpgFwControlHeader(full.subarray(0, 30)).active).toBe(true);
-    expect(decodeVerisensePpgFwControlHeader(full.subarray(0, 29))).toEqual({
-      active: false,
-      ledMa: null,
-    });
-    expect(decodeVerisensePpgFwControlHeader(null)).toEqual({ active: false, ledMa: null });
+    expect(decodeVerisensePpgFwControlHeader(full.subarray(0, 29))).toEqual(INACTIVE);
+    expect(decodeVerisensePpgFwControlHeader(null)).toEqual(INACTIVE);
     expect(decodeVerisensePpgFwControlHeader(Array.from(full)).active).toBe(true);
   });
 });
@@ -352,58 +370,205 @@ describe('verisensePpgFwControlActive (op config, firmware, hardware)', () => {
   });
 });
 
-describe('the hub PPG rate in the mode: 25 Hz whatever PPG_SR says', () => {
-  it('verisenseHubPpgRateHz', () => {
+// The host spec's rate vectors: [name, PPG_SR code, SMP_AVE code, Hz, PPG_SR run].
+const RATE_VECTORS: ReadonlyArray<[string, number, number, number, number]> = [
+  ['V7', 0, 1, 25, 0],
+  ['V8', 0, 0, 50, 0],
+  ['V9', 2, 0, 200, 2],
+  ['V10', 3, 0, 200, 2],
+  ['V11', 5, 2, 200, 4],
+  ['V12', 5, 3, 125, 5],
+  ['V13', 5, 5, 31.25, 5],
+  ['V14', 0, 7, 1.5625, 0],
+  ['V15', 0, 2, 12.5, 0],
+];
+
+describe('the rate in the mode: PPG_SR / SMP_AVE, stepped down to fit (V7..V15)', () => {
+  it('the tables and the frame limit', () => {
+    expect(VERISENSE_PPG_SR_HZ).toEqual([50, 100, 200, 400, 800, 1000, 1600, 3200]);
+    expect(VERISENSE_PPG_SMP_AVE).toEqual([1, 2, 4, 8, 16, 32, 32, 32]);
+    expect(VERISENSE_PPG_FW_CONTROL_FRAME_CLK_HZ).toBe(32000);
+    expect(VERISENSE_PPG_FW_CONTROL_FRAME_CLOCKS).toBe(133);
+  });
+
+  it.each(RATE_VECTORS)(
+    '%s: PPG_SR %i, SMP_AVE %i -> %f Hz, PPG_SR %i run',
+    (_name, sr, ave, hz, srRun) => {
+      expect(verisensePpgFwControlRate(sr, ave)).toEqual({
+        ppgSr: srRun,
+        smpAve: ave,
+        rateHz: hz,
+        requestedHz: VERISENSE_PPG_SR_HZ[sr] / VERISENSE_PPG_SMP_AVE[ave],
+      });
+    },
+  );
+
+  it.each(RATE_VECTORS)(
+    '%s, op-config prediction: verisenseHubPpgRateHz applies the step-down',
+    (_name, sr, ave, hz) => {
+      expect(verisenseHubPpgRateHz(opWith(0x82, GREEN, sr, ave), FW_2_2_0)).toBe(hz);
+      // The other bits of bytes 59 and 60 do not matter.
+      const op = opWith(0x82, GREEN, sr, ave);
+      op[OP_IDX.PPG_MODE_CONFIG2] |= 0xe3;
+      op[OP_IDX.PPG_FIFO_CONFIG] |= 0x1f;
+      expect(verisenseHubPpgRateHz(op, FW_2_2_0)).toBe(hz);
+    },
+  );
+
+  it.each(RATE_VECTORS)(
+    '%s, stored data: header byte 21 holds the PPG_SR run, no step-down',
+    (_name, _sr, ave, hz, srRun) => {
+      const r = decodeVerisensePpgFwControlHeader(
+        header({
+          fw: FW_2_2_0,
+          byte29: 0x82,
+          byte21: (srRun << 2) | 0x61, // ADC range and LED pulse width set too
+          byte22: (ave << 5) | 0x1f,
+          leds: [0x50, 0x50, 0x50, 0x00, 0x00],
+        }),
+      );
+      expect(r.active).toBe(true);
+      expect(r.rateHz).toBe(hz);
+    },
+  );
+
+  it('stored data takes byte 21 as recorded, with no step-down of its own', () => {
+    // The firmware never records PPG_SR 400 Hz with SMP_AVE 1 (it runs 200 Hz
+    // and records code 2), so a header that says so is read as it stands.
+    const r = decodeVerisensePpgFwControlHeader(
+      header({ fw: FW_2_2_0, byte29: 0x82, byte21: 3 << 2, byte22: 0 }),
+    );
+    expect(r.rateHz).toBe(400);
+  });
+
+  it('every pair: at most 200 Hz, the highest PPG_SR whose frame fits, the rates the firmware lists', () => {
+    const rates = new Set<number>();
     for (let sr = 0; sr < 8; sr++) {
-      expect(verisenseHubPpgRateHz(opWith(0x82, GREEN, sr), FW_2_2_0)).toBe(25);
-      // Without the bit, PPG_SR >= 2 still picks 200 Hz.
-      expect(verisenseHubPpgRateHz(opWith(0x02, GREEN, sr), FW_2_2_0)).toBe(sr >= 2 ? 200 : 25);
-      // With ALGO_HUB_EN the hub's algorithm runs, and PPG_SR applies again.
-      expect(verisenseHubPpgRateHz(opWith(0xa2, GREEN, sr), FW_2_2_0)).toBe(sr >= 2 ? 200 : 25);
-      // Older firmware ignores both.
-      expect(verisenseHubPpgRateHz(opWith(0x82, GREEN, sr), FW_2_1_5)).toBe(25);
+      for (let ave = 0; ave < 8; ave++) {
+        const r = verisensePpgFwControlRate(sr, ave);
+        const div = (code: number) =>
+          (32000 * VERISENSE_PPG_SMP_AVE[ave]) / VERISENSE_PPG_SR_HZ[code];
+        expect(r.smpAve).toBe(ave);
+        expect(r.ppgSr).toBeLessThanOrEqual(sr);
+        expect(r.rateHz).toBe(VERISENSE_PPG_SR_HZ[r.ppgSr] / VERISENSE_PPG_SMP_AVE[ave]);
+        expect(r.rateHz).toBeLessThanOrEqual(200);
+        // The code run fits (or is 0), and the one above it, up to the one
+        // asked for, does not.
+        if (r.ppgSr > 0) expect(div(r.ppgSr)).toBeGreaterThan(133);
+        if (r.ppgSr < sr) expect(div(r.ppgSr + 1)).toBeLessThanOrEqual(133);
+        if (r.ppgSr === sr) expect(r.rateHz).toBe(r.requestedHz);
+        // What the firmware runs is not stepped down again.
+        expect(verisensePpgFwControlRate(r.ppgSr, ave).ppgSr).toBe(r.ppgSr);
+        rates.add(r.rateHz);
+      }
     }
+    expect([...rates].sort((a, b) => a - b)).toEqual([
+      1.5625, 3.125, 6.25, 12.5, 25, 31.25, 50, 62.5, 100, 125, 200,
+    ]);
+  });
+
+  it('codes outside 0..7 are taken modulo 8', () => {
+    expect(verisensePpgFwControlRate(8, 9)).toEqual(verisensePpgFwControlRate(0, 1));
+  });
+
+  it('outside the mode the hub rule stands: 25 Hz, or 200 Hz at PPG_SR >= 2, SMP_AVE ignored', () => {
+    for (let sr = 0; sr < 8; sr++) {
+      for (const ave of [0, 1, 3, 7]) {
+        const hub = sr >= 2 ? 200 : 25;
+        // Without the bit.
+        expect(verisenseHubPpgRateHz(opWith(0x02, GREEN, sr, ave), FW_2_2_0)).toBe(hub);
+        // With ALGO_HUB_EN the hub's algorithm runs.
+        expect(verisenseHubPpgRateHz(opWith(0xa2, GREEN, sr, ave), FW_2_2_0)).toBe(hub);
+        // With no green, IR or red the firmware does not act on the bit.
+        expect(verisenseHubPpgRateHz(opWith(0x82, BLUE, sr, ave), FW_2_2_0)).toBe(hub);
+        // Older firmware ignores PPG_SR and the bit: 25 Hz.
+        expect(verisenseHubPpgRateHz(opWith(0x82, GREEN, sr, ave), FW_2_1_5)).toBe(25);
+        expect(verisenseHubPpgRateHz(opWith(0x82, GREEN, sr, ave), null)).toBe(25);
+      }
+    }
+  });
+
+  it('a stored payload outside the mode has no rate from this rule', () => {
+    const r = decodeVerisensePpgFwControlHeader(
+      header({ fw: FW_2_2_0, byte29: 0xa2, byte21: 2 << 2, byte22: 1 << 5 }),
+    );
+    expect(r).toEqual(INACTIVE);
   });
 
   it('SensorPPG: rate and fwPpgControl follow the config and firmware', () => {
     const s = new SensorPPG();
     s.setHubMode(true);
     s.setFirmwareVersion(FW_2_2_0);
-    s.applyOperationalConfig(opWith(0x02, GREEN | IR, 2));
+    // PPG_SR 200 Hz with SMP_AVE 8: the hub runs 200 Hz, the firmware 25 Hz.
+    s.applyOperationalConfig(opWith(0x02, GREEN | IR, 2, 3));
     expect(s.samplingRateHz).toBe(200);
     expect(s.fwPpgControl).toBe(false);
-    s.applyOperationalConfig(opWith(0x82, GREEN | IR, 2));
+    s.applyOperationalConfig(opWith(0x82, GREEN | IR, 2, 3));
     expect(s.samplingRateHz).toBe(25);
     expect(s.fwPpgControl).toBe(true);
+    s.applyOperationalConfig(opWith(0x82, GREEN | IR, 5, 5)); // V13
+    expect(s.samplingRateHz).toBe(31.25);
+    s.applyOperationalConfig(opWith(0x82, GREEN | IR, 3, 0)); // V10
+    expect(s.samplingRateHz).toBe(200);
     s.setFirmwareVersion(FW_2_1_5);
     expect(s.fwPpgControl).toBe(false);
     expect(s.samplingRateHz).toBe(25);
     s.setFirmwareVersion(FW_2_2_0);
     expect(s.fwPpgControl).toBe(true);
+    expect(s.samplingRateHz).toBe(200);
     s.setHubMode(false);
     expect(s.fwPpgControl).toBe(false); // a 1st-gen decoder never is
   });
 
-  it('SensorPPG: samples 40 ms apart back from the end tick, PPG_SR 200 Hz set', () => {
+  it.each([
+    // [what, PPG_SR, SMP_AVE, times of three samples ending at 1000 ms]
+    ['V7, 25 Hz: 40 ms apart', 0, 1, [920, 960, 1000]],
+    ['V10, 400 Hz asked, 200 Hz run: 5 ms apart', 3, 0, [990, 995, 1000]],
+    ['V12, 125 Hz: 8 ms apart', 5, 3, [984, 992, 1000]],
+    ['V13, 31.25 Hz: 32 ms apart', 5, 5, [936, 968, 1000]],
+  ] as Array<[string, number, number, number[]]>)(
+    'SensorPPG: %s, back from the end tick',
+    (_what, sr, ave, times) => {
+      const s = new SensorPPG();
+      s.setHubMode(true);
+      s.setFirmwareVersion(FW_2_2_0);
+      s.applyOperationalConfig(opWith(0x82, GREEN | IR, sr, ave));
+      const decoded = s.parsePayload(
+        Uint8Array.from([3, ...u24(1), ...u24(2), ...u24(3), ...u24(4), ...u24(5), ...u24(6)]),
+      );
+      expect(decoded.map((d) => d.ledCounts)).toEqual([
+        { GREEN: 1, IR: 2 },
+        { GREEN: 3, IR: 4 },
+        { GREEN: 5, IR: 6 },
+      ]);
+      const end = s.getTimestampUnwrappedMillis(32768, 5_000); // 1000 ms
+      const ts = s.computeSampleTimestamps(decoded, {
+        tsLastSampleMillis: end.shimmerMillis,
+        systemTsLastSampleMillis: 5_000,
+        systemOffsetFirstTime: end.systemOffsetFirstTime,
+      });
+      expect(ts.map((t) => t.tsMillis)).toEqual(times);
+    },
+  );
+
+  it('SensorPPG: a 24-sample block at 200 Hz spans 115 ms', () => {
     const s = new SensorPPG();
     s.setHubMode(true);
     s.setFirmwareVersion(FW_2_2_0);
-    s.applyOperationalConfig(opWith(0x82, GREEN | IR, 2));
-    const decoded = s.parsePayload(
-      Uint8Array.from([3, ...u24(1), ...u24(2), ...u24(3), ...u24(4), ...u24(5), ...u24(6)]),
-    );
-    expect(decoded.map((d) => d.ledCounts)).toEqual([
-      { GREEN: 1, IR: 2 },
-      { GREEN: 3, IR: 4 },
-      { GREEN: 5, IR: 6 },
-    ]);
-    const end = s.getTimestampUnwrappedMillis(32768, 5_000); // 1000 ms
+    s.applyOperationalConfig(opWith(0x82, GREEN, 2, 0)); // V9
+    const block = [24];
+    for (let i = 0; i < 24; i++) block.push(...u24(i));
+    const decoded = s.parsePayload(Uint8Array.from(block));
+    expect(decoded).toHaveLength(24);
+    expect(s.hubBlockErrors).toBe(0);
+    const end = s.getTimestampUnwrappedMillis(32768, 5_000);
     const ts = s.computeSampleTimestamps(decoded, {
       tsLastSampleMillis: end.shimmerMillis,
       systemTsLastSampleMillis: 5_000,
       systemOffsetFirstTime: end.systemOffsetFirstTime,
     });
-    expect(ts.map((t) => t.tsMillis)).toEqual([920, 960, 1000]);
+    expect(ts[0].tsMillis).toBe(885);
+    expect(ts[23].tsMillis).toBe(1000);
   });
 });
 
@@ -424,7 +589,7 @@ describe('checkVerisenseAlgorithmHubConfig with the mode', () => {
 
 // ---------------------------------------------------------------------------
 // End to end: the client takes the firmware from the production config and the
-// mode from the op config, then times a stream frame at 25 Hz.
+// mode and the rate from the op config, then times a stream frame at that rate.
 // ---------------------------------------------------------------------------
 
 async function connectedPulsePlus(fw: typeof FW_2_2_0, op: Uint8Array) {
@@ -469,11 +634,11 @@ function ppgFrame(tick: number, data: number[]): Uint8Array {
 }
 
 describe('VerisenseBleDevice with the mode on firmware 2.2.0', () => {
-  it('times the hub PPG at 25 Hz although PPG_SR asks for 200 Hz', async () => {
-    const { v, t } = await connectedPulsePlus(FW_2_2_0, opWith(0x82, IR | RED, 2));
+  it('times the hub PPG at PPG_SR / SMP_AVE: 400 Hz asked, 200 Hz run (V10)', async () => {
+    const { v, t } = await connectedPulsePlus(FW_2_2_0, opWith(0x82, IR | RED, 3, 0));
     expect(v.ppg.hubMode).toBe(true);
     expect(v.ppg.fwPpgControl).toBe(true);
-    expect(v.ppg.samplingRateHz).toBe(25);
+    expect(v.ppg.samplingRateHz).toBe(200);
     expect(
       verisensePpgFwControlActive(v.operationalConfig, v.getReportedFirmwareVersion(), SR68_10),
     ).toBe(true);
@@ -492,7 +657,13 @@ describe('VerisenseBleDevice with the mode on firmware 2.2.0', () => {
       { IR: 0x0a, RED: -0x1b },
       { IR: 0x0c, RED: 0x0d },
     ]);
-    expect(decoded.map((d) => d.timestamps.tsMillis)).toEqual([960, 1000]);
+    expect(decoded.map((d) => d.timestamps.tsMillis)).toEqual([995, 1000]);
+  });
+
+  it('times it at 25 Hz for PPG_SR 50 Hz with SMP_AVE 2 (V7)', async () => {
+    const { v } = await connectedPulsePlus(FW_2_2_0, opWith(0x82, IR | RED, 0, 1));
+    expect(v.ppg.fwPpgControl).toBe(true);
+    expect(v.ppg.samplingRateHz).toBe(25);
   });
 
   it('on firmware 2.1.5 the bit is ignored: 25 Hz there anyway, and not reported', async () => {
@@ -510,5 +681,10 @@ describe('package entry point', () => {
     expect(sdk.verisensePpgFwControlActive).toBe(verisensePpgFwControlActive);
     expect(sdk.verisenseHubPpgFwControl).toBe(verisenseHubPpgFwControl);
     expect(sdk.decodeVerisensePpgFwControlHeader).toBe(decodeVerisensePpgFwControlHeader);
+    expect(sdk.verisensePpgFwControlRate).toBe(verisensePpgFwControlRate);
+    expect(sdk.VERISENSE_PPG_SR_HZ).toBe(VERISENSE_PPG_SR_HZ);
+    expect(sdk.VERISENSE_PPG_SMP_AVE).toBe(VERISENSE_PPG_SMP_AVE);
+    expect(sdk.VERISENSE_PPG_FW_CONTROL_FRAME_CLK_HZ).toBe(32000);
+    expect(sdk.VERISENSE_PPG_FW_CONTROL_FRAME_CLOCKS).toBe(133);
   });
 });
