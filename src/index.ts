@@ -307,6 +307,7 @@ export {
   SD_BLOCK_PAYLOAD_MIN,
   SD_BLOCK_PAYLOAD_MAX,
   SD_BLOCK_PAYLOAD_DEFAULT,
+  SD_ABORT_WAIT_MS,
   SdTransferError,
   sdStatusToString,
   sdXferStatusToString,
