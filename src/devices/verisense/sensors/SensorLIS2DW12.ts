@@ -19,12 +19,25 @@ export interface LIS2DW12Sample {
  * the C# `SensorLIS2DW12.cs` implementation.
  */
 export class SensorLIS2DW12 extends SensorBase {
+  /** Default offset, used when the device's calibration has no block for the range. */
   offset: [number, number, number] = [0, 0, 0];
 
+  /**
+   * Default alignment, used when the device's calibration has no block for the
+   * range. Applied directly, as a calibration blob's is (`applyImuCalibration`:
+   * physical = align · K⁻¹ · (raw − offset)), so it is the firmware's
+   * 1st-generation seed `SC_LIS2DW12_ALIGN_GEN1` (asm_calibration.c), the
+   * inverse of the Java driver's `DEFAULT_ALIGNMENT_MATRIX_LIS2DW12`
+   * [[0,0,1],[1,0,0],[0,1,0]]. Only a 1st-generation board records this sensor.
+   *
+   * Before SDK 0.5.33 this held the Java matrix itself, so the default gave
+   * [z, x, y] / sens where the firmware, Java and shimmer-host-core give
+   * [y, z, x] / sens (DEV-1633).
+   */
   align: [[number, number, number], [number, number, number], [number, number, number]] = [
+    [0, 1, 0],
     [0, 0, 1],
     [1, 0, 0],
-    [0, 1, 0],
   ];
 
   private readonly sensitivityByRange: Record<AccelRange, [number, number, number]> = {
@@ -85,20 +98,14 @@ export class SensorLIS2DW12 extends SensorBase {
     const dev = this.calibration?.getImu(CalibSensorId.LIS2DW12_ACCEL, this.rangeIndex);
     if (dev) return applyImuCalibration(raw, dev);
 
-    // Fallback: nominal offset / alignment / datasheet sensitivity.
-    const v: [number, number, number] = [
-      raw[0] - this.offset[0],
-      raw[1] - this.offset[1],
-      raw[2] - this.offset[2],
-    ];
-    const a = this.align;
-    const aligned: [number, number, number] = [
-      a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
-      a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
-      a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
-    ];
-    const s = this.sensitivityByRange[this.range];
-    return [aligned[0] / s[0], aligned[1] / s[1], aligned[2] / s[2]];
+    // Fallback: the default offset, sensitivity and alignment, applied as a
+    // seeded blob is, so the default is what the firmware's seed gives.
+    this.onDefaultCalibration?.('LIS2DW12');
+    return applyImuCalibration(raw, {
+      bias: this.offset,
+      sens: this.sensitivityByRange[this.range],
+      align: this.align.flat(),
+    });
   }
 
   override parsePayload(sensorPayloadBytes: Uint8Array): LIS2DW12Sample[] {

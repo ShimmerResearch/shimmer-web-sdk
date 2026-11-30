@@ -70,11 +70,12 @@ import { SensorADC } from './sensors/SensorADC.js';
 import { SensorLIS2DW12 } from './sensors/SensorLIS2DW12.js';
 import { SensorLSM6DS3 } from './sensors/SensorLSM6DS3.js';
 import { SensorLSM6DSV } from './sensors/SensorLSM6DSV.js';
-import { SensorPPG } from './sensors/SensorPPG.js';
+import { SensorPPG, VERISENSE_PPG_STREAM_LED_CURRENT_BYTES } from './sensors/SensorPPG.js';
 import { SensorVD6283 } from './sensors/SensorVD6283.js';
 import { SensorMAX32674 } from './sensors/SensorMAX32674.js';
 import { SensorMLX90632 } from './sensors/SensorMLX90632.js';
 import { isVerisenseSecondGenerationHardware } from './hardwareModels.js';
+import { VERISENSE_DEFAULT_CALIBRATION_WARNING } from './calibrationDefaults.js';
 import { toArrayBuffer } from '../../core/arrayBuffer.js';
 import { WebBluetoothTransport } from '../../core/transport/WebBluetoothTransport.js';
 import { WebSerialTransport } from '../../core/transport/WebSerialTransport.js';
@@ -277,7 +278,22 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     // A Pulse+ before firmware 2.2.0 streams green on PD3 as "IR" and IR on
     // PD2 as "red" (DEV-1619): say so once per connection, on the first block.
     this.ppg.onLegacyHubColumns = (warning) => this._emitStatus(warning);
+    // The IMU defaults changed in SDK 0.5.33 (DEV-1633): say so once per
+    // connection, on the first sample calibrated with them.
+    const onDefault = (): void => {
+      if (this._defaultCalibrationWarned) return;
+      this._defaultCalibrationWarned = true;
+      this._emitStatus(VERISENSE_DEFAULT_CALIBRATION_WARNING);
+    };
+    this.sensors[2].onDefaultCalibration = onDefault;
+    this.sensors[6].onDefaultCalibration = onDefault;
   }
+
+  /**
+   * Whether {@link VERISENSE_DEFAULT_CALIBRATION_WARNING} has been raised on
+   * this connection. Re-armed by every connect.
+   */
+  private _defaultCalibrationWarned = false;
 
   protected override _log(...args: unknown[]): void {
     if (this.debug) console.log('[Verisense]', ...args);
@@ -315,6 +331,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   }
 
   private async _bootstrapConfigsAfterConnect(): Promise<void> {
+    this._defaultCalibrationWarned = false;
     await this.readProductionConfigFromDevice();
     try {
       await this.readOpConfigFromDevice();
@@ -2690,7 +2707,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
    * Read + parse the calibration set, cache it, and push it into the IMU
    * decoders so subsequent samples calibrate from per-device values. Call before
    * a logged-data transfer and/or after connect (no-op on FW that lacks it —
-   * the call rejects and the decoders keep their full-scale fallback).
+   * the call rejects and the decoders keep the firmware's built-in default
+   * calibration, with {@link VERISENSE_DEFAULT_CALIBRATION_WARNING} once per
+   * connection).
    */
   async readCalibrationParsed(): Promise<CalibrationSet> {
     const blob = await this.readCalibration();
@@ -3047,6 +3066,27 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     const tick = u24le(body, 1);
     const sensorPayload = body.slice(4);
 
+    /* A 1st-generation PPG stream frame carries the MAX86xxx's four LED-current
+       settings after its samples (verisense-firmware `streamSensorData`); the
+       block the decoder reads is the samples alone. Logged blocks and hub
+       frames have none. Before SDK 0.5.33 they were decoded as samples
+       (DEV-1633). */
+    let blockBytes: Uint8Array | null = sensorPayload;
+    if (sensorId === 4 && !this.ppg.hubMode) {
+      if (sensorPayload.length < VERISENSE_PPG_STREAM_LED_CURRENT_BYTES) {
+        this.ppg.refuseBlock(
+          `PPG stream frame of ${sensorPayload.length} bytes after its header is too short ` +
+            `for the ${VERISENSE_PPG_STREAM_LED_CURRENT_BYTES} bytes of LED currents it carries`,
+        );
+        blockBytes = null;
+      } else {
+        blockBytes = sensorPayload.subarray(
+          0,
+          sensorPayload.length - VERISENSE_PPG_STREAM_LED_CURRENT_BYTES,
+        );
+      }
+    }
+
     const sensor = (this.sensors as unknown as Record<number, SensorBase | undefined>)[sensorId];
     const systemTsLastSampleMillis = nowMillis();
 
@@ -3054,7 +3094,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     if (sensor) tsInfo = sensor.getTimestampUnwrappedMillis(tick, systemTsLastSampleMillis);
 
     let decodedSamples: unknown[] | null = null;
-    if (sensor) decodedSamples = sensor.parsePayload(sensorPayload);
+    if (sensor) decodedSamples = blockBytes ? sensor.parsePayload(blockBytes) : [];
 
     let samplesWithTime = decodedSamples;
     if (sensor && Array.isArray(decodedSamples) && decodedSamples.length > 0 && tsInfo) {

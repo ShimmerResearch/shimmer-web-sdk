@@ -55,6 +55,7 @@ import {
 } from '../../core/csvRecorder.js';
 import { ensureDirectoryPath } from './protocolDataFlow.js';
 import { VERISENSE_HUB_PPG_CHANNELS, type VerisenseHubPpgLedCounts } from './hubPpg.js';
+import { CHANNEL_UNITS } from '../../core/units.js';
 import type { StreamPacket } from './VerisenseTypes.js';
 
 /** One data column of a Verisense stream file. */
@@ -305,7 +306,7 @@ export function verisenseStreamCsvLayout(
           },
           {
             header: `PPG_${ch}_cal`,
-            unit: c.units?.cal || 'scaled',
+            unit: c.units?.cal || 'nA',
             get: (s) => field(s, ch, 'cal'),
           },
         );
@@ -332,7 +333,8 @@ export function verisenseStreamCsvLayout(
         key,
         'Mag',
         sensorId,
-        tripleColumns('Mag', (s) => s?.mag as Triple, first, 'uT'),
+        // Gauss, Java's LOCAL_FLUX; 'uT' before SDK 0.5.33 (DEV-1633)
+        tripleColumns('Mag', (s) => s?.mag as Triple, first, CHANNEL_UNITS.MAG),
       );
 
     case '7':

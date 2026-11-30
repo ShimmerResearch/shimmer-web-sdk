@@ -42,10 +42,13 @@ describe('SensorLIS2DW12 calibration application', () => {
   it('falls back to the built-in align + sensitivity when no calibration is set', () => {
     const s = new SensorLIS2DW12();
     const [sample] = s.parsePayload(SAMPLE);
-    // Built-in align [[0,0,1],[1,0,0],[0,1,0]] swaps axes: [z, x, y] / sens.
-    expect(sample.cal[0]).toBeCloseTo(RAW[2] / S, 3);
-    expect(sample.cal[1]).toBeCloseTo(RAW[0] / S, 3);
-    expect(sample.cal[2]).toBeCloseTo(RAW[1] / S, 3);
+    // DEV-1633: the default alignment is the firmware's 1st-generation seed
+    // [[0,1,0],[0,0,1],[1,0,0]], applied as a blob's is: [y, z, x] / sens, as
+    // the Java driver and shimmer-host-core give. Before SDK 0.5.33 it applied
+    // Java's matrix itself instead of its inverse, giving [z, x, y] / sens.
+    expect(sample.cal[0]).toBeCloseTo(RAW[1] / S, 3);
+    expect(sample.cal[1]).toBeCloseTo(RAW[2] / S, 3);
+    expect(sample.cal[2]).toBeCloseTo(RAW[0] / S, 3);
   });
 
   it('falls back when calibration lacks the active range block', () => {
@@ -67,7 +70,8 @@ describe('SensorLIS2DW12 calibration application', () => {
     });
     s.applyCalibration(parseCalibrationBlob(blob));
     const [sample] = s.parsePayload(SAMPLE);
-    // No range-0 block → fallback (axis swap), NOT the range-3 identity block.
-    expect(sample.cal[0]).toBeCloseTo(RAW[2] / S, 3);
+    // No range-0 block → fallback (axis swap, [y, z, x], DEV-1633), NOT the
+    // range-3 identity block.
+    expect(sample.cal[0]).toBeCloseTo(RAW[1] / S, 3);
   });
 });

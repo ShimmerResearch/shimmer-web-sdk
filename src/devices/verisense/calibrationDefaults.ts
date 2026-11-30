@@ -8,7 +8,12 @@
  * supports `CMD_AR_CFG_CALIB`, and the 8-byte timestamp encode/decode.
  */
 
-import { CalibSensorId, SC_TS_BYTES, type CalibrationSetInput } from './calibration.js';
+import {
+  CalibSensorId,
+  SC_TS_BYTES,
+  type CalibrationSetInput,
+  type ImuCalibration,
+} from './calibration.js';
 import { compareVerisenseFirmwareVersion, type VerisenseFirmwareVersion } from './protocolUtils.js';
 import {
   isVerisenseSecondGenerationHardware,
@@ -203,6 +208,52 @@ export function getVerisenseCalibrationSensors(
   }
   return CALIBRATION_SENSORS_GEN2;
 }
+
+/**
+ * The built-in default calibration of one IMU sensor at one full-scale range:
+ * no offset, the range's sensitivity on every axis, and the alignment the
+ * firmware seeds for that generation (`AsmCalib_seedDefaults`), held as the
+ * matrix `applyImuCalibration` applies. Null for a sensor or range the
+ * generation's catalog does not have.
+ *
+ * The decoders fall back to this when the device's calibration has no block for
+ * the sensor and range (DEV-1633), so a sample decoded with no calibration
+ * read is exactly what the seeded blob would give, and what the Java driver
+ * and shimmer-host-core give with their default calibration: they hold the
+ * inverse of this matrix (`DEFAULT_ALIGNMENT_MATRIX_LIS2DW12`,
+ * `DEFAULT_ALIGNMENT_LSM6DSV_ACCEL_GYRO`, `DEFAULT_ALIGNMENT_LIS2MDL_MAG`) and
+ * apply its inverse.
+ *
+ * @param generation 1 for the 1st-generation catalog (LIS2DW12 + LSM6DS3), 2
+ *   for the 2nd (LSM6DSV + LIS2DW12 + LIS2MDL). The LIS2DW12 is mounted
+ *   differently on each, and only a 1st-generation board records it.
+ */
+export function defaultVerisenseImuCalibration(
+  sensorId: number,
+  range: number,
+  generation: 1 | 2,
+): ImuCalibration | null {
+  const sensors = generation === 1 ? CALIBRATION_SENSORS_GEN1 : CALIBRATION_SENSORS_GEN2;
+  const sensor = sensors.find((s) => s.id === sensorId);
+  const r = sensor?.ranges.find((x) => x.code === range);
+  if (!sensor || !r) return null;
+  return { bias: [0, 0, 0], sens: [r.sens, r.sens, r.sens], align: sensor.align.slice() };
+}
+
+/**
+ * Raised once per connection, through `VerisenseClient`'s `onStatus`, when a
+ * sample is calibrated with the built-in defaults because no calibration was
+ * read from the device, or it holds no block for the sensor's range
+ * (DEV-1633). Those defaults changed in SDK 0.5.33: a host that recorded
+ * calibrated values from such a unit before should know.
+ */
+export const VERISENSE_DEFAULT_CALIBRATION_WARNING =
+  'No calibration was read from this Verisense for its accelerometer, gyroscope or ' +
+  "magnetometer, so their calibrated values use the firmware's built-in defaults. " +
+  'From SDK 0.5.33 those defaults match the firmware and the Java driver: the axes are ' +
+  'aligned to the device frame (X, Y and Z come from different chip axes than before), ' +
+  'the LSM6DSV accelerometer reads 0.06% lower, and the magnetometer is in gauss ' +
+  '(local_flux), about 100 times smaller than the µT given before.';
 
 /**
  * Build the default calibration set for a board (bias=0, default sensitivity,

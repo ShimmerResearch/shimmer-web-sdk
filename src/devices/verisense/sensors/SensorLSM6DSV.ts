@@ -1,8 +1,13 @@
 import { SensorBase } from './SensorBase.js';
 import { i16le } from '../protocol.js';
 import { OP_IDX } from '../constants.js';
-import { CalibSensorId, applyImuCalibration } from '../calibration.js';
+import { CalibSensorId, applyImuCalibration, type ImuCalibration } from '../calibration.js';
+import { defaultVerisenseImuCalibration } from '../calibrationDefaults.js';
+import { CHANNEL_UNITS } from '../../../core/units.js';
 import type { StreamContribution } from '../../../core/StreamStats.js';
+
+/** The highest LSM6DSV gyro full-scale code the default calibration has: ±2000 dps. */
+const GYRO_FS_MAX_CODE = 4;
 
 export interface LSM6DSVSample {
   tag: number;
@@ -21,11 +26,9 @@ export class SensorLSM6DSV extends SensorBase {
   gyroEnabled = true;
   magEnabled = true;
 
-  private accelFsG = 2;
-  private gyroFsDps = 2000;
-
   // Numeric full-scale codes (register values) used to select the device
-  // calibration block: accel 0..3 (2/4/8/16 g), gyro 0..4 (125..2000 dps).
+  // calibration block, or the default one: accel 0..3 (2/4/8/16 g), gyro 0..4
+  // (125..2000 dps).
   private fsXlCode = 0;
   private fsGCode = 4;
 
@@ -44,39 +47,6 @@ export class SensorLSM6DSV extends SensorBase {
   constructor() {
     super();
     this.samplingRateHz = 15;
-  }
-
-  private decodeAccelFsG(code: number): number {
-    switch (code) {
-      case 0:
-        return 2;
-      case 1:
-        return 4;
-      case 2:
-        return 8;
-      case 3:
-        return 16;
-      default:
-        return 2;
-    }
-  }
-
-  private decodeGyroFsDps(code: number): number {
-    // LSM6DSV FS_G datasheet register values.
-    switch (code) {
-      case 0:
-        return 125;
-      case 1:
-        return 250;
-      case 2:
-        return 500;
-      case 3:
-        return 1000;
-      case 4:
-        return 2000;
-      default:
-        return 2000;
-    }
   }
 
   private decodeOdrHz(code: number): number {
@@ -131,31 +101,43 @@ export class SensorLSM6DSV extends SensorBase {
     }
   }
 
+  /**
+   * The device's calibration for a sensor and range, else the firmware's
+   * built-in default for it (DEV-1633).
+   *
+   * The default is what `AsmCalib_seedDefaults` seeds, and what the Java driver
+   * and shimmer-host-core use with no calibration: no offset, Java's
+   * sensitivities (accel 1671.665922915 LSB/(m/s²) at ±2 g, halving per
+   * range; gyro 228.571428571 LSB/dps at ±125 dps, halving per range, which is
+   * ST's 4.375 mdps/LSB, DEV-874; mag 667 LSB/gauss), and the alignment the
+   * firmware seeds: [y, z, x] for the accel and gyro (`SC_LSM6DSV_ALIGN`), and
+   * [x, z, y] for the LIS2MDL (`SC_LIS2MDL_ALIGN`).
+   *
+   * Before SDK 0.5.33 the defaults here applied no alignment, scaled the accel
+   * as FS/32768 · g (0.058% high), and gave the mag as raw × 0.15 µT.
+   */
+  private calibrationFor(sensorId: number, range: number, sensor: string): ImuCalibration | null {
+    const dev = this.calibration?.getImu(sensorId, range);
+    if (dev) return dev;
+    this.onDefaultCalibration?.(sensor);
+    return defaultVerisenseImuCalibration(sensorId, range, 2);
+  }
+
   private calibrateAccel(raw: [number, number, number]): [number, number, number] {
-    const dev = this.calibration?.getImu(CalibSensorId.LSM6DSV_ACCEL, this.fsXlCode);
-    if (dev) return applyImuCalibration(raw, dev);
-    const scale = (this.accelFsG / 32768) * 9.80665;
-    return [raw[0] * scale, raw[1] * scale, raw[2] * scale];
+    const cal = this.calibrationFor(CalibSensorId.LSM6DSV_ACCEL, this.fsXlCode, 'LSM6DSV accel');
+    return cal ? applyImuCalibration(raw, cal) : [0, 0, 0];
   }
 
   private calibrateGyro(raw: [number, number, number]): [number, number, number] {
-    const dev = this.calibration?.getImu(CalibSensorId.LSM6DSV_GYRO, this.fsGCode);
-    if (dev) return applyImuCalibration(raw, dev);
-    // ST angular-rate sensitivity: 4.375 mdps/LSB at ±125 dps, doubling per
-    // range (LSM6DSV datasheet §4.3; same spec as the gen-1 LSM6DS3 and the
-    // device calibration seed / calibrationDefaults GYRO_RANGES). Unlike the
-    // accel, the gyro does NOT span the full 16-bit range at nominal full
-    // scale, so a FS/32768 derivation reads ~12.8% low (DEV-874).
-    const scale = 0.004375 * (this.gyroFsDps / 125);
-    return [raw[0] * scale, raw[1] * scale, raw[2] * scale];
+    // FS_G codes above ±2000 dps are not in the calibration; Java caps them there.
+    const code = Math.min(this.fsGCode, GYRO_FS_MAX_CODE);
+    const cal = this.calibrationFor(CalibSensorId.LSM6DSV_GYRO, code, 'LSM6DSV gyro');
+    return cal ? applyImuCalibration(raw, cal) : [0, 0, 0];
   }
 
   private calibrateMag(raw: [number, number, number]): [number, number, number] {
-    const dev = this.calibration?.getImu(CalibSensorId.LIS2MDL_MAG, 0);
-    if (dev) return applyImuCalibration(raw, dev);
-    // LIS2MDL nominal sensitivity is 1.5 mGauss/LSB (0.15 uT/LSB).
-    const scale = 0.15;
-    return [raw[0] * scale, raw[1] * scale, raw[2] * scale];
+    const cal = this.calibrationFor(CalibSensorId.LIS2MDL_MAG, 0, 'LIS2MDL mag');
+    return cal ? applyImuCalibration(raw, cal) : [0, 0, 0];
   }
 
   override parsePayload(sensorPayloadBytes: Uint8Array): LSM6DSVSample[] {
@@ -189,7 +171,10 @@ export class SensorLSM6DSV extends SensorBase {
       } else if (tag === SensorLSM6DSV.TAG_GYRO && this.gyroEnabled) {
         gyro = { raw, cal: this.calibrateGyro(raw), units: 'deg/s' };
       } else if (tag === SensorLSM6DSV.TAG_SENSORHUB_SLAVE0 && this.magEnabled) {
-        mag = { raw, cal: this.calibrateMag(raw), units: 'uT' };
+        // Gauss, as the LIS2MDL's sensitivity is in LSB/gauss whether it comes
+        // from the device's calibration or the default; Java's LOCAL_FLUX.
+        // Labelled 'uT' before SDK 0.5.33 (DEV-1633).
+        mag = { raw, cal: this.calibrateMag(raw), units: CHANNEL_UNITS.MAG };
       }
 
       if (accel || gyro || mag) {
@@ -217,8 +202,6 @@ export class SensorLSM6DSV extends SensorBase {
     const fsG = (cfg1 >> 4) & 0x0f;
     const odrMag = cfg2 & 0x03;
 
-    this.accelFsG = this.decodeAccelFsG(fsXl);
-    this.gyroFsDps = this.decodeGyroFsDps(fsG);
     this.fsXlCode = fsXl;
     this.fsGCode = fsG;
 
