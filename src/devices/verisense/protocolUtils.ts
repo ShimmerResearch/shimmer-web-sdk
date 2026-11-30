@@ -111,6 +111,12 @@ export function u24le(bytes: Uint8Array, off: number): number {
   return (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16)) >>> 0;
 }
 
+/** Read a 24-bit signed (two's complement) integer at byte offset `off`, little-endian. */
+export function i24le(bytes: Uint8Array, off: number): number {
+  const v = u24le(bytes, off);
+  return v & 0x800000 ? v - 0x1000000 : v;
+}
+
 /** Read a 16-bit unsigned integer at byte offset `off`, little-endian (full-array form). */
 export function u16le_at(bytes: Uint8Array, off: number): number {
   return (bytes[off] | (bytes[off + 1] << 8)) >>> 0;

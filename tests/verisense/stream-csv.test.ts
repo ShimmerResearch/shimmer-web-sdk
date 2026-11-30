@@ -16,6 +16,8 @@ import { SensorVD6283 } from '../../src/devices/verisense/sensors/SensorVD6283.j
 import { SensorMLX90632 } from '../../src/devices/verisense/sensors/SensorMLX90632.js';
 import { SensorMAX32674 } from '../../src/devices/verisense/sensors/SensorMAX32674.js';
 import { FakeDirectory, blobText } from '../core/fakeFileSystem.js';
+import { createBlankVerisenseOperationalConfig } from '../../src/devices/verisense/operationalConfig.js';
+import { OP_IDX } from '../../src/devices/verisense/constants.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -121,6 +123,7 @@ describe('verisenseStreamCsvLayout', () => {
 
     const hub = new SensorPPG();
     hub.setHubMode(true);
+    hub.setFirmwareVersion({ major: 2, minor: 1, internal: 5 }); // all three, no count
     const [hubSample] = hub.parsePayload(new Uint8Array(9));
     expect(headersOf(4, hubSample)).toEqual(['PPG_GREEN', 'PPG_IR', 'PPG_RED']);
 
@@ -194,6 +197,35 @@ describe('verisenseStreamCsvLayout', () => {
     const [temp] = new SensorMLX90632().parsePayload(new Uint8Array(4));
     expect(headersOf(9, temp)).toEqual(['Object_raw', 'Object_cal', 'Ambient_raw', 'Ambient_cal']);
     expect(verisenseStreamCsvLayout(9, temp)!.columns[1].unit).toBe('degC');
+  });
+
+  it('names the hub PPG columns after the channels a 2.2.0 block carries (DEV-1593)', () => {
+    const hub = new SensorPPG();
+    hub.setHubMode(true);
+    hub.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
+    const op = createBlankVerisenseOperationalConfig();
+    op[OP_IDX.GEN_CFG_1] = 0x10 | 0x20; // IR and red; green off
+    hub.applyOperationalConfig(op);
+    // Count 2: (IR 0x0b, red 0x0c), then (IR FF FF FF = -1, red 0x16).
+    const [s0, s1] = hub.parsePayload(
+      Uint8Array.from([2, 0x0b, 0, 0, 0x0c, 0, 0, 0xff, 0xff, 0xff, 0x16, 0, 0]),
+    );
+    const l = verisenseStreamCsvLayout(4, s0)!;
+    expect(l.label).toBe('PPG');
+    // IR under PPG_IR, never under the first column's old name, PPG_GREEN.
+    expect(l.columns).toEqual([
+      { header: 'PPG_IR', unit: 'counts' },
+      { header: 'PPG_RED', unit: 'counts' },
+    ]);
+    expect(l.row(s0)).toEqual([0x0b, 0x0c]);
+    expect(l.row(s1)).toEqual([-1, 0x16]); // signed from 2.2.0 (DEV-1619)
+
+    // Green alone.
+    op[OP_IDX.GEN_CFG_1] = 0x40;
+    hub.applyOperationalConfig(op);
+    const [g] = hub.parsePayload(Uint8Array.from([1, 7, 0, 0]));
+    expect(headersOf(4, g)).toEqual(['PPG_GREEN']);
+    expect(verisenseStreamCsvLayout(4, g)!.row(g)).toEqual([7]);
   });
 
   it('leaves out channels the first sample does not carry', () => {

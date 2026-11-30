@@ -274,6 +274,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     };
 
     this.sensors[1].setHardwareIdentifier(this.hardwareIdentifier);
+    // A Pulse+ before firmware 2.2.0 streams green on PD3 as "IR" and IR on
+    // PD2 as "red" (DEV-1619): say so once per connection, on the first block.
+    this.ppg.onLegacyHubColumns = (warning) => this._emitStatus(warning);
   }
 
   protected override _log(...args: unknown[]): void {
@@ -2576,10 +2579,16 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         parsed.revHwMajor,
         parsed.revHwMinor,
       );
-      // On 2nd-gen hardware the raw PPG (id 4) is the 6-channel MAX86176 block
-      // drained from the hub, not the 1st-gen named-channel layout.
+      // On 2nd-gen hardware the raw PPG (id 4) is the MAX86176's green/IR/red
+      // counts drained from the hub, not the 1st-gen named-channel layout.
       this.ppg.setHubMode(this._isSecondGenerationHw);
     }
+    // The hub PPG block's layout, values and rate depend on the firmware: from
+    // 2.2.0 it carries a count and only the enabled channels, as signed true
+    // green/IR/red, and may run at 200 Hz (DEV-1593, DEV-1619, DEV-1612). Null,
+    // read as older firmware, when none is reported. Re-arms the warning that
+    // older firmware's "IR" and "red" are not IR and red.
+    this.ppg.setFirmwareVersion(this.getReportedFirmwareVersion());
 
     if (erased) {
       this.emit('productionConfigErased', { raw: new Uint8Array(prod) });

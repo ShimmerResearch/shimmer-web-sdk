@@ -704,7 +704,7 @@ describe('SensorPPG', () => {
     expect(sensor.calibrateValue(1024)).toBeGreaterThanOrEqual(0);
   });
 
-  it('sets samplingRateHz from PPG_SR divided by the sample-averaging factor', () => {
+  it('1st gen: sets samplingRateHz from PPG_SR divided by the sample-averaging factor', () => {
     const sensor = new SensorPPG();
     expect(sensor.samplingRateHz).toBe(50); // constructor default
 
@@ -716,7 +716,7 @@ describe('SensorPPG', () => {
     expect(sensor.samplingRateHz).toBe(25); // 100 / 4
   });
 
-  it('uses the base PPG_SR when sample averaging is disabled', () => {
+  it('1st gen: uses the base PPG_SR when sample averaging is disabled', () => {
     const sensor = new SensorPPG();
     const op = new Uint8Array(72);
     op[60] = 3 << 2; // PPG_SR code 3 -> 400 Hz
@@ -724,5 +724,27 @@ describe('SensorPPG', () => {
     sensor.applyOperationalConfig(op);
 
     expect(sensor.samplingRateHz).toBe(400);
+  });
+
+  it('hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, never PPG_SR / SMP_AVE (DEV-1612)', () => {
+    const op = new Uint8Array(72);
+    op[60] = 3 << 2; // PPG_SR code 3: 400 Hz by the 1st-gen rule
+    op[59] = 0;
+
+    const old = new SensorPPG();
+    old.setHubMode(true);
+    old.setFirmwareVersion({ major: 2, minor: 1, internal: 5 });
+    old.applyOperationalConfig(op);
+    expect(old.samplingRateHz).toBe(25); // older firmware ignores PPG_SR
+
+    const fast = new SensorPPG();
+    fast.setHubMode(true);
+    fast.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
+    fast.applyOperationalConfig(op);
+    expect(fast.samplingRateHz).toBe(200);
+
+    op[60] = 1 << 2; // PPG_SR code 1
+    fast.applyOperationalConfig(op);
+    expect(fast.samplingRateHz).toBe(25);
   });
 });

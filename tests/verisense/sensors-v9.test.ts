@@ -162,9 +162,10 @@ describe('SensorMAX32674 (algo hub, id 8)', () => {
 });
 
 describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
-  it('decodes N x (3 x u24) green/IR/red channels with no count prefix', () => {
+  it('before firmware 2.2.0, decodes N x (3 x u24) green/IR/red with no count prefix', () => {
     const s = new SensorPPG();
     s.setHubMode(true);
+    s.setFirmwareVersion({ major: 2, minor: 1, internal: 5 });
     const bytes = Uint8Array.from([
       ...u24(1000),
       ...u24(2000),
@@ -177,8 +178,32 @@ describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
     expect(out).toHaveLength(2);
     expect(out[0].leds).toEqual([1000, 2000, 3000]);
     expect(out[1].leds).toEqual([1001, 2001, 3001]);
+    expect(out[0].ledCounts).toEqual({ GREEN: 1000, IR: 2000, RED: 3000 });
     // hub mode does not emit named RED/IR/GREEN/BLUE channels
     expect(out[0]).not.toHaveProperty('RED');
+  });
+
+  it('from firmware 2.2.0, decodes [count] then the enabled channels only, signed (DEV-1593, DEV-1619)', () => {
+    const s = new SensorPPG();
+    s.setHubMode(true);
+    s.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
+    const op = createBlankVerisenseOperationalConfig();
+    op[OP_IDX.GEN_CFG_1] = 0x40 | 0x20; // PPG_GREEN_EN | PPG_RED_EN
+    s.applyOperationalConfig(op);
+    const bytes = Uint8Array.from([
+      2, // count
+      ...u24(1000),
+      ...u24(3000), // sample 0: green, red
+      ...u24(1001),
+      ...u24(-3001), // sample 1: green, red (bytes 47 F4 FF)
+    ]);
+    const out = s.parsePayload(bytes);
+    expect(out.map((o) => o.ledCounts)).toEqual([
+      { GREEN: 1000, RED: 3000 },
+      { GREEN: 1001, RED: -3001 },
+    ]);
+    // No [green, IR, red] triple without IR: it would be mislabelled.
+    expect(out[0].leds).toBeUndefined();
   });
 
   it('uses the 1st-gen named-channel layout when hub mode is off', () => {
