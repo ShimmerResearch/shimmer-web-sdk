@@ -25,7 +25,8 @@
  */
 
 import type { InfoMemContext, InfoMemDeviceConfig } from './types.js';
-import { parseInfoMem, INFOMEM_SAMPLING_CLOCK_FREQ } from './parse.js';
+import { parseInfoMem } from './parse.js';
+import { samplingRateToDivisor } from '../shimmer3/samplingRate.js';
 import {
   BIT_SHIFT,
   COMPOSITE_MSB_SHIFT,
@@ -115,9 +116,12 @@ function writeModelledFields(
   config: InfoMemDeviceConfig,
   layout: InfoMemLayout,
 ): void {
-  // Sampling rate (LSB-first divider = round(clock / Hz)).
-  const divider =
-    config.samplingRateHz > 0 ? Math.round(INFOMEM_SAMPLING_CLOCK_FREQ / config.samplingRateHz) : 0;
+  // Sampling rate: the LSB-first divider the Java driver writes for it, or
+  // the rate's own divider when it is already the clock over a whole one, as
+  // a rate parsed from a device is (DEV-1631). A rate that is not a positive
+  // number writes 0, as a divider of 0 parses to a rate of 0.
+  const rate = config.samplingRateHz;
+  const divider = Number.isFinite(rate) && rate > 0 ? samplingRateToDivisor(rate) : 0;
   out[layout.idxSamplingRate] = divider & 0xff;
   out[layout.idxSamplingRate + 1] = (divider >> 8) & 0xff;
 

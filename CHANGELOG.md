@@ -129,6 +129,26 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A sampling rate becomes the divider the Java driver writes** (DEV-1631). The SDK had three conversions, and none of them was Java's:
+  - the InfoMem writer rounded `32768 / Hz`, so 100 Hz wrote 328 (99.90 Hz);
+  - `Shimmer3RClient.setSamplingRate`, `Shimmer3Client.setSamplingRate` and `samplingRateToDivisor` floored it, so 10 Hz gave 3276.
+
+  Java corrects the rate first (`ShimmerDevice.correctSamplingRate`). It clamps it to 1-2048 Hz, takes the clock over the next divider up if that is within 0.05 of exact, else over the one below, and rounds to two decimals. It then writes `Math.round(32768 / rate)`. shimmer-host-core does the same, tested against 36 rates the Java driver wrote.
+  - **Now** all three use `samplingRateToDivisor`, which is Java's rule: 100 Hz gives 327 (100.21 Hz), 10 Hz 3277, 1000 Hz 32 (1024 Hz), and anything above 2048 Hz gives 16. `correctShimmerSamplingRate` is Java's corrected rate.
+  - **One deliberate difference:** a rate that is already the clock over a whole divider keeps that divider. That is what a configuration read from a device holds, so writing it back never moves it. Java's two-decimal rounding moves some of those below about 18 Hz (13.1072 Hz, divider 2500, written as 2499), and would clamp a divider below 16.
+  - **This changes the output for a rate asked for that is not exact.** Shimmer Capture web holds the divider and passes exact rates, so it is unaffected. A host that types in a rate is affected:
+    - through a configuration write, 100 Hz now samples at 100.21 Hz where it sampled at 99.90 Hz;
+    - through `setSamplingRate`, a rate below about 18 Hz can get the next divider up, so it lands just under the rate asked for: 10.2 Hz now runs at 10.198 Hz (3213), where the floor gave 10.202 Hz (3212);
+    - a rate below 1 Hz becomes 1 Hz where it became divider 65535, and one above 2048 Hz becomes 2048 Hz.
+
+    `appliedHz` and `divisorToSamplingRate` give the rate the device will actually sample at.
+
+- **SET_FEATURE is sent to a Shimmer3 from LogAndStream v1.00.017** (DEV-1631). `Shimmer3RClient` gated it at the Shimmer3R's v1.00.052 whatever the device was. A Shimmer3 has SET_FEATURE from v1.00.017. The Java driver (`ShimmerVerObject.isSupportedSetFeature`), shimmer-host-core and `Shimmer3Client` all say so.
+  - **Effect:** a Shimmer3 on v1.00.017 to v1.00.051 that `Shimmer3RClient` drives can now arm reboot-on-disconnect, and is asked about the event channel. Before, it was refused, and `setEventStream` answered false without asking. A Shimmer3 on v1.00.052 or later already passed.
+  - The hardware version is read only when the firmware version falls between the two thresholds.
+  - **`shimmer-host-core` needs nothing** for either fix. It already corrects the rate as Java does (`configure.rs`, `corrected_sampling_rate`) and gates SET_FEATURE by hardware (`set_feature_unsupported`).
+  - Version 0.5.32, for vendoring into Shimmer Capture web; no release is meant to follow on its own.
+
 - **Second-generation hub PPG is timed at the hub's rate** (DEV-1612). `SensorPPG` gave the hub PPG (sensor id 4 on an SR68-9/10) the first-generation rate, the `PPG_SR` table divided by `SMP_AVE`, which the hub does not follow. A blank configuration read as 50 Hz against the hub's 25, so each block's samples were spread twice as far back from its end tick as they were taken, consecutive blocks overlapped on the time axis, and stream loss was measured against the wrong rate.
   - **Now:** 25 Hz, or 200 Hz on firmware 2.2.0 or later with `PPG_SR` (bits 4..2 of operational-config byte 60) at 2 or more. Earlier firmware ignores `PPG_SR` on the hub and runs at about 25 Hz whatever it holds. Samples are placed back from the block's end tick at that rate.
   - `verisenseHubPpgRateHz(op, fw)` is the rule, with `VERISENSE_HUB_PPG_RATE_HZ`, `VERISENSE_HUB_PPG_FAST_RATE_HZ` and `VERISENSE_HUB_PPG_FAST_MIN_PPG_SR`. The decoder applies it whichever of the operational config, the hub mode and the firmware version arrives last.

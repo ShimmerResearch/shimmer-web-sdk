@@ -113,6 +113,7 @@ import {
   shimmer3RRecordsAudio,
   type Shimmer3DeviceVersion,
 } from '../shimmer3/protocol.js';
+import { samplingRateToDivisor } from '../shimmer3/samplingRate.js';
 import {
   shimmer3ImuFamily,
   shimmer3ImuGenerationOfBoard,
@@ -2237,8 +2238,10 @@ export class Shimmer3RClient extends BaseShimmerClient {
   }
 
   /**
-   * Set the sampling rate.
-   * The firmware expects a 16-bit divisor: `divisor = floor(32768 / rateHz)`.
+   * Set the sampling rate. The firmware takes a 16-bit divisor; this writes
+   * the one the Java driver writes for the rate ({@link samplingRateToDivisor},
+   * DEV-1631), so 100 Hz gives 327 and runs at 100.21 Hz. `appliedHz` is the
+   * rate the device will sample at.
    */
   async setSamplingRate(rateHz: number): Promise<{
     requestedHz: number;
@@ -2251,8 +2254,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     }
     if (!this._transport) throw new Error('Not connected (RX missing)');
 
-    let divisor = Math.floor(32768 / rateHz);
-    divisor = Math.max(1, Math.min(0xffff, divisor));
+    const divisor = samplingRateToDivisor(rateHz);
 
     const lsb = divisor & 0xff;
     const msb = (divisor >> 8) & 0xff;
@@ -2629,7 +2631,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     if (!this._transport) throw new Error('Not connected (RX missing)');
     if (!(await this._hasSetFeature())) {
       throw new Error(
-        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream_Shimmer3R v1.00.052 or later)',
+        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream v1.00.017 on a Shimmer3, v1.00.052 on a Shimmer3R)',
       );
     }
     this._emitStatus(`SET_FEATURE reboot-on-disconnect=${enabled ? 1 : 0} → waiting for ACK…`);
@@ -2698,18 +2700,26 @@ export class Shimmer3RClient extends BaseShimmerClient {
 
   /**
    * Whether the firmware has SET_FEATURE (0xB7) and NACKs a feature it does
-   * not know: LogAndStream_Shimmer3R v1.00.052 on, where it came with
-   * log-and-stream-common (`shimmer3SupportsSetFeature`). Older firmware drops
-   * the 0xB7 byte unanswered and runs the two bytes after it as commands, and
-   * ACKs them, so a SET_FEATURE there would read as accepted.
+   * not know: it came with log-and-stream-common, in LogAndStream_Shimmer3R
+   * v1.00.052 and LogAndStream_Shimmer3 v1.00.017 (`shimmer3SupportsSetFeature`,
+   * the Java driver's `ShimmerVerObject.isSupportedSetFeature`). Older firmware
+   * drops the 0xB7 byte unanswered and runs the two bytes after it as
+   * commands, and ACKs them, so a SET_FEATURE there would read as accepted.
+   *
+   * The device's own hardware version decides which threshold applies
+   * (DEV-1631): this client drives a Shimmer3 too, and gating every device at
+   * the Shimmer3R's v1.00.052 refused a Shimmer3 on any release it has. It is
+   * read only where it decides, between the two thresholds, so firmware from
+   * v1.00.052 costs no extra round trip.
    */
   private async _hasSetFeature(): Promise<boolean> {
     try {
       const v = await this.readFwVersion();
-      return shimmer3SupportsSetFeature(
-        { firmwareIdentifier: v.fwId, major: v.major, minor: v.minor, internal: v.patch },
-        HW_ID.SHIMMER_3R,
-      );
+      const fw = { firmwareIdentifier: v.fwId, major: v.major, minor: v.minor, internal: v.patch };
+      if (shimmer3SupportsSetFeature(fw, HW_ID.SHIMMER_3R)) return true;
+      if (!shimmer3SupportsSetFeature(fw, HW_ID.SHIMMER_3)) return false;
+      const { hardwareVersion } = await this.readDeviceVersion();
+      return shimmer3SupportsSetFeature(fw, hardwareVersion);
     } catch {
       return false;
     }
