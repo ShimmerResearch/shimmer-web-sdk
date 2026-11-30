@@ -1229,6 +1229,10 @@ export {
   supportsVerisenseBluetoothOff,
   isVerisenseBluetoothEnabled,
   enforceVerisenseBluetoothOffFirmwareGuard,
+  VERISENSE_PPG_ENABLE_KEYS,
+  VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW,
+  verisensePpgNeedsAlgorithmHub,
+  checkVerisenseAlgorithmHubConfig,
   VERISENSE_SENSOR_ENABLE_FIELDS,
   VERISENSE_OPERATIONAL_FIELD_GROUPS,
   VERISENSE_OPERATIONAL_FIELD_FALLBACK_GROUP_ID,
@@ -1285,6 +1289,8 @@ export type {
   VerisenseBleOptimizationResult,
   VerisenseAdvertisedNameParts,
   VerisenseImuGeneration,
+  VerisenseAlgorithmHubConfigIssue,
+  VerisenseAlgorithmHubConfigIssueCode,
   VerisenseSensorRateDefaultField,
   VerisenseSensorRateDefaultGroup,
   VerisenseBleSyncSchedule,
@@ -1451,7 +1457,10 @@ export type {
 } from './devices/verisense/hubPpg.js';
 export { SensorVD6283 } from './devices/verisense/sensors/SensorVD6283.js';
 export type { VD6283Sample } from './devices/verisense/sensors/SensorVD6283.js';
-export { SensorMAX32674 } from './devices/verisense/sensors/SensorMAX32674.js';
+export {
+  SensorMAX32674,
+  MAX32674_TENTHS_PER_UNIT,
+} from './devices/verisense/sensors/SensorMAX32674.js';
 export type { MAX32674Sample } from './devices/verisense/sensors/SensorMAX32674.js';
 export { SensorMLX90632 } from './devices/verisense/sensors/SensorMLX90632.js';
 export type { MLX90632Sample } from './devices/verisense/sensors/SensorMLX90632.js';

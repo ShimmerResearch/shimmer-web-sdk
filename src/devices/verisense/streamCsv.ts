@@ -353,9 +353,13 @@ export function verisenseStreamCsvLayout(
       // SensorMAX32674 (algorithm hub). Its accel is raw only.
       return layout(key, 'AlgoHub', sensorId, [
         ...tripleColumns('HubAccel', (s) => s?.accel as Triple, first, '', false),
+        // The hub reports HR and SpO2 in tenths (DEV-1611); the _raw columns
+        // carry those wire values.
         { header: 'HR', unit: 'bpm', get: (s) => s?.hr },
+        { header: 'HR_raw', unit: '0.1 bpm', get: (s) => s?.hrRaw },
         { header: 'HR_confidence', unit: '%', get: (s) => s?.hrConfidence },
         { header: 'SpO2', unit: '%', get: (s) => s?.spo2 },
+        { header: 'SpO2_raw', unit: '0.1 %', get: (s) => s?.spo2Raw },
         { header: 'SpO2_confidence', unit: '%', get: (s) => s?.spo2Confidence },
         { header: 'ActivityClass', unit: '', get: (s) => s?.activityClass },
         { header: 'SCD_ContactState', unit: '', get: (s) => s?.scdContactState },
