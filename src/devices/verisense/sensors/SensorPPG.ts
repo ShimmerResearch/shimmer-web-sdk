@@ -25,7 +25,7 @@ export interface PPGSample {
   /**
    * 2nd-generation hub PPG: the 3 MAX86176 counts in the order [green, IR, red].
    * The MAX86176 is reached only via the MAX32674 algorithm hub. From firmware
-   * 2.2.0 they are the true green, IR and red on photodiode PD1, signed 24-bit.
+   * 2.2.0 they are the true green (photodiode PD1), IR and red (PD2), signed 24-bit.
    * Before 2.2.0 they are raw unsigned FIFO words, and only green is what it is
    * named: "IR" is green on PD3 and "red" is IR on PD2 with the FIFO tag in its
    * top bits (DEV-1619, {@link VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING}).

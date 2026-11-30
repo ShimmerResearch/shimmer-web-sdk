@@ -15,7 +15,7 @@
  * FIFO tag stripped and its 20-bit two's complement sign-extended: a signed
  * 24-bit integer, -524288..524287, with exposure/ALC overflow at 524287
  * ({@link VERISENSE_HUB_PPG_FULL_SCALE}). The columns are the true green, IR
- * and red, all on photodiode 1.
+ * and red: green on photodiode 1, IR and red on photodiode 2.
  *
  * Before 2.2.0 the three words are raw FIFO words, decoded unchanged as u24,
  * and only the first is what it is named. "IR" is green on PD3, and "red" is IR
