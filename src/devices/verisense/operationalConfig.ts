@@ -7,6 +7,7 @@ import {
   type VerisenseHardwareRevisionSource,
   type VerisenseHardwareSensorSupport,
 } from './hardwareModels.js';
+import { verisensePpgFwControlActive } from './hubPpg.js';
 
 export type VerisenseOperationalFieldKind =
   'bit' | 'u8' | 'u16' | 'u32' | 'inactiveResume' | 'inactiveMinutes';
@@ -167,6 +168,27 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
     options: [
       [0, 'Zinc-Air'],
       [1, 'NiMH'],
+    ],
+  },
+  // GEN_CFG_3 bit 7 (DEV-1624). The firmware acts on it only on a
+  // second-generation Pulse+ from 2.02.000, with a green, IR or red channel
+  // enabled and ALGO_HUB_EN clear: see verisensePpgFwControlActive (hubPpg.ts).
+  {
+    key: 'PPG_FW_CONTROL',
+    label: 'PPG Run by Firmware',
+    desc:
+      'Pulse+ (SR68-9/10), firmware 2.02.000 or later: the firmware runs the PPG itself, ' +
+      'with no hub algorithm, using PPG MA Default, the two PPG MA Max fields, PPG AGC ' +
+      'Target %, PPG MA LED Pilot and Proximity/AGC Mode (a 0 there is used as 0). Always ' +
+      '25 Hz; no heart rate or SpO2. Needs a green, IR or red channel. Ignored while ' +
+      'Algorithm Hub is on, and by earlier firmware',
+    kind: 'bit',
+    index: OP_IDX.GEN_CFG_3,
+    shift: 7,
+    width: 1,
+    options: [
+      [0, 'Disabled'],
+      [1, 'Enabled'],
     ],
   },
   {
@@ -1177,7 +1199,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_DEFAULT',
     label: 'PPG MA Default',
-    desc: 'Default LED current (mA)',
+    desc:
+      'Default LED current (mA). On a Pulse+ (SR68-9/10) with PPG Run by Firmware: the ' +
+      'current at start, and the fixed current when Proximity/AGC Mode is 0',
     kind: 'u8',
     index: OP_IDX.PPG_MA_DEFAULT,
     min: 0,
@@ -1186,7 +1210,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_MAX_RED_IR',
     label: 'PPG MA Max Red/IR',
-    desc: 'Max current for Red/IR (mA)',
+    desc:
+      'Max current for Red/IR (mA). On a Pulse+ with PPG Run by Firmware: the AGC ceiling ' +
+      'for IR and red, clamped to 127.5 mA',
     kind: 'u8',
     index: OP_IDX.PPG_MA_MAX_RED_IR,
     min: 0,
@@ -1195,7 +1221,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_MAX_GREEN_BLUE',
     label: 'PPG MA Max Green/Blue',
-    desc: 'Max current for Green/Blue (mA)',
+    desc:
+      'Max current for Green/Blue (mA). On a Pulse+ with PPG Run by Firmware: the AGC ' +
+      'ceiling for green, clamped to 127.5 mA',
     kind: 'u8',
     index: OP_IDX.PPG_MA_MAX_GREEN_BLUE,
     min: 0,
@@ -1204,7 +1232,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_AGC_TARGET_PERCENT_OF_RANGE',
     label: 'PPG AGC Target %',
-    desc: 'AGC target percent of range',
+    desc:
+      'AGC target percent of range. On a Pulse+ with PPG Run by Firmware: the AGC target as ' +
+      "a % of the ADC's positive range, 10-90",
     kind: 'u8',
     index: OP_IDX.PPG_AGC_TARGET_PERCENT_OF_RANGE,
     min: 0,
@@ -1222,7 +1252,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_LED_PILOT',
     label: 'PPG MA LED Pilot',
-    desc: 'Pilot/proximity LED current',
+    desc:
+      'Pilot/proximity LED current (mA). On a Pulse+ with PPG Run by Firmware: the IR ' +
+      'current while off skin',
     kind: 'u8',
     index: OP_IDX.PPG_MA_LED_PILOT,
     min: 0,
@@ -1267,7 +1299,10 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PROX_AGC_MODE',
     label: 'Proximity/AGC Mode',
-    desc: '0 Disabled, 1 Driver approach, 2 Hybrid',
+    desc:
+      '0 Disabled, 1 Driver approach, 2 Hybrid. On a Pulse+ with PPG Run by Firmware, ' +
+      'bits 1..0: 0 fixed current; 1 AGC, with green and red off in software while off skin ' +
+      "(frames continue); 2 or 3 AGC with the chip's own LED-off (no frames off skin)",
     kind: 'u8',
     index: OP_IDX.PROX_AGC_MODE,
     options: [
@@ -2036,6 +2071,8 @@ export const VERISENSE_OPERATIONAL_FIELD_GROUPS: readonly VerisenseOperationalFi
       title: 'Algorithm Hub',
       openByDefault: false,
       keys: [
+        // The alternative to the hub's algorithm on the same hardware (DEV-1624).
+        'PPG_FW_CONTROL',
         'ALGO_OP_MODE',
         'ALGO_REPORT_MODE',
         'ALGO_REPORT_PERIOD',
@@ -2460,6 +2497,10 @@ function opFieldValue(op: Uint8Array, key: string): number {
  * streaming nothing from its algorithm hub, or no PPG. Returns an empty list
  * when there is nothing to say, and for a board known to have no hub.
  *
+ * A config the firmware runs the PPG for (`PPG_FW_CONTROL`, DEV-1624;
+ * {@link verisensePpgFwControlActive}) does not need the hub's algorithm, so it
+ * never gets `ppg-without-algorithm-hub`.
+ *
  * Nothing is changed: a host shows the messages (before a write, say) and the
  * user decides. Editors can avoid the last two altogether by seeding the
  * defaults in {@link VERISENSE_SENSOR_RATE_DEFAULT_GROUPS} when the hub is
@@ -2490,7 +2531,15 @@ export function checkVerisenseAlgorithmHubConfig(
   const fixedFirmware =
     !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
 
-  if (ppgOn && !hubOn && verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware, fixedFrom)) {
+  // With PPG_FW_CONTROL in force (DEV-1624) the firmware runs the PPG itself
+  // and the hub's algorithm is not needed.
+  const fwPpgControl = verisensePpgFwControlActive(op, ctx.firmware, ctx.hardware);
+  if (
+    ppgOn &&
+    !hubOn &&
+    !fwPpgControl &&
+    verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware, fixedFrom)
+  ) {
     issues.push({
       code: 'ppg-without-algorithm-hub',
       message:

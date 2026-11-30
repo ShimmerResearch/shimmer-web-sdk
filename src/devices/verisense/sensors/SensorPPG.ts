@@ -6,6 +6,7 @@ import {
   VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
+  verisenseHubPpgFwControl,
   verisenseHubPpgRateHz,
   type VerisenseHubPpgChannel,
   type VerisenseHubPpgLedCounts,
@@ -150,6 +151,16 @@ export class SensorPPG extends SensorBase {
    */
   get hubChannels(): VerisenseHubPpgChannel[] {
     return verisenseHubPpgBlockChannels(this.opConfig, this.firmwareVersion);
+  }
+
+  /**
+   * True in hub mode when the applied config runs the PPG under the firmware's
+   * control on the reported firmware (DEV-1624, `PPG_FW_CONTROL`): the rate is
+   * then 25 Hz whatever `PPG_SR` says, and there is no algorithm output (id 8).
+   * The block layout is unchanged. Unknown firmware gives false.
+   */
+  get fwPpgControl(): boolean {
+    return this.hubMode && verisenseHubPpgFwControl(this.opConfig, this.firmwareVersion);
   }
 
   setAdcResolutionIndex(i: number): void {
@@ -304,8 +315,9 @@ export class SensorPPG extends SensorBase {
 
   private updateSamplingRate(): void {
     if (this.hubMode) {
-      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2. Not the
-      // 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612).
+      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, but 25 Hz
+      // again when the firmware runs the PPG (PPG_FW_CONTROL, DEV-1624). Not
+      // the 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612).
       this.samplingRateHz = verisenseHubPpgRateHz(this.opConfig, this.firmwareVersion);
       return;
     }
