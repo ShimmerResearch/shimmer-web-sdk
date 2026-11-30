@@ -14,6 +14,7 @@ import { SensorLSM6DSV } from '../../src/devices/verisense/sensors/SensorLSM6DSV
 import { SensorPPG } from '../../src/devices/verisense/sensors/SensorPPG.js';
 import { SensorVD6283 } from '../../src/devices/verisense/sensors/SensorVD6283.js';
 import { SensorMLX90632 } from '../../src/devices/verisense/sensors/SensorMLX90632.js';
+import { SensorMAX32674 } from '../../src/devices/verisense/sensors/SensorMAX32674.js';
 import { FakeDirectory, blobText } from '../core/fakeFileSystem.js';
 
 afterEach(() => {
@@ -148,18 +149,47 @@ describe('verisenseStreamCsvLayout', () => {
       'CCT',
     ]);
 
-    const algo = {
-      accel: { raw: [1, 2, 3] },
-      hr: 72,
-      hrConfidence: 90,
-      spo2: 98,
-      spo2Confidence: 80,
-      activityClass: 0,
-      scdContactState: 3,
-    };
+    // Decoded from the wire, where the hub reports tenths (DEV-1611): HR 863
+    // = 86.3 bpm, SpO2 975 = 97.5 %.
+    const algoBytes = Uint8Array.from([
+      1,
+      1,
+      0,
+      2,
+      0,
+      3,
+      0, // accel
+      863 & 0xff,
+      863 >> 8,
+      90, // hr, conf
+      975 & 0xff,
+      975 >> 8,
+      80, // spo2, conf
+      0,
+      3, // activity, scd
+    ]);
+    const [algo] = new SensorMAX32674().parsePayload(algoBytes);
     const l8 = verisenseStreamCsvLayout(8, algo)!;
     expect(l8.label).toBe('AlgoHub');
-    expect(l8.row(algo)).toEqual([1, 2, 3, 72, 90, 98, 80, 0, 3]);
+    expect(headersOf(8, algo)).toEqual([
+      'HubAccel_X_raw',
+      'HubAccel_Y_raw',
+      'HubAccel_Z_raw',
+      'HR',
+      'HR_raw',
+      'HR_confidence',
+      'SpO2',
+      'SpO2_raw',
+      'SpO2_confidence',
+      'ActivityClass',
+      'SCD_ContactState',
+    ]);
+    const unitOfCol = (h: string) => l8.columns.find((c) => c.header === h)!.unit;
+    expect(unitOfCol('HR')).toBe('bpm');
+    expect(unitOfCol('HR_raw')).toBe('0.1 bpm');
+    expect(unitOfCol('SpO2')).toBe('%');
+    expect(unitOfCol('SpO2_raw')).toBe('0.1 %');
+    expect(l8.row(algo)).toEqual([1, 2, 3, 86.3, 863, 90, 97.5, 975, 80, 0, 3]);
 
     const [temp] = new SensorMLX90632().parsePayload(new Uint8Array(4));
     expect(headersOf(9, temp)).toEqual(['Object_raw', 'Object_cal', 'Ambient_raw', 'Ambient_cal']);
