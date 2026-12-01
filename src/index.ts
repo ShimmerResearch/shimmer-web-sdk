@@ -1458,10 +1458,34 @@ export {
   verisenseHubPpgBlockChannels,
   verisenseHubPpgRateHz,
   verisenseHubPpgLegacyColumns,
+  // The firmware-controlled PPG (DEV-1624)
+  VERISENSE_PPG_FW_CONTROL_BIT,
+  VERISENSE_PPG_FW_CONTROL_MIN_FW,
+  supportsVerisensePpgFwControl,
+  verisensePpgFwControlActive,
+  verisenseHubPpgFwControl,
+  decodeVerisensePpgFwControlHeader,
+  // Both photodiodes per colour (DEV-1629)
+  VERISENSE_PPG_BOTH_PDS_BIT,
+  VERISENSE_PPG_BOTH_PDS_MIN_FW,
+  VERISENSE_HUB_PPG_PHOTODIODES,
+  supportsVerisensePpgBothPds,
+  verisensePpgBothPdsActive,
+  verisenseHubPpgBothPds,
+  decodeVerisensePpgBothPdsHeader,
+  // The firmware-controlled PPG's rate (DEV-1624)
+  VERISENSE_PPG_SR_HZ,
+  VERISENSE_PPG_SMP_AVE,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLK_HZ,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLOCKS,
+  verisensePpgFwControlRate,
 } from './devices/verisense/hubPpg.js';
 export type {
   VerisenseHubPpgChannel,
   VerisenseHubPpgLedCounts,
+  VerisenseHubPpgLedMa,
+  VerisensePpgFwControlHeader,
+  VerisensePpgFwControlRate,
 } from './devices/verisense/hubPpg.js';
 export { SensorVD6283 } from './devices/verisense/sensors/SensorVD6283.js';
 export type { VD6283Sample } from './devices/verisense/sensors/SensorVD6283.js';
