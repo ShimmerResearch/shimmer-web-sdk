@@ -22,7 +22,6 @@
  * (LSM6DSV, LIS2DW12, LIS2MDL/LIS3MDL, ADXL371, BMP390/581).
  */
 
-import { SHIMMER3_SAMPLING_CLOCK_FREQ } from './protocol.js';
 import { SensorBitmapShimmer3, type SensorBitmapShimmer3Key } from '../shimmer3r/SensorBitmap.js';
 
 /**
@@ -531,29 +530,15 @@ export const SHIMMER3_SAMPLING_RATES_HZ: readonly number[] = [
 ];
 
 /**
- * Convert a sampling rate to the 16-bit divisor SET_SAMPLING_RATE_COMMAND
- * carries: `floor(32768 / rateHz)`, clamped to 1…0xFFFF.
- *
- * Mirrors `Shimmer3RClient.setSamplingRate` (and Java's
- * `ShimmerObject#setSamplingRateShimmer`). The floor is why a requested rate
- * and the applied one differ: run the result back through
- * {@link divisorToSamplingRate} to find out what the device will actually do
- * before telling a user it is sampling at their number.
+ * Sampling rate to the 16-bit divisor and back. The rule is the Java driver's
+ * (`ShimmerDevice.correctSamplingRate`), and the same one the InfoMem writer
+ * and both clients' `setSamplingRate` use: see `./samplingRate.ts` (DEV-1631).
  */
-export function samplingRateToDivisor(rateHz: number): number {
-  if (!Number.isFinite(rateHz) || rateHz <= 0) {
-    throw new Error('Sampling rate must be a positive number (Hz)');
-  }
-  return Math.max(1, Math.min(0xffff, Math.floor(SHIMMER3_SAMPLING_CLOCK_FREQ / rateHz)));
-}
-
-/** The rate a given divisor actually produces: `32768 / divisor`. */
-export function divisorToSamplingRate(divisor: number): number {
-  if (!Number.isFinite(divisor) || divisor <= 0) {
-    throw new Error('Sampling-rate divisor must be a positive number');
-  }
-  return SHIMMER3_SAMPLING_CLOCK_FREQ / divisor;
-}
+export {
+  samplingRateToDivisor,
+  divisorToSamplingRate,
+  correctShimmerSamplingRate,
+} from './samplingRate.js';
 
 // ---------------------------------------------------------------------------
 // Sensor labels
