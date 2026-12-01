@@ -1035,10 +1035,11 @@ export class Shimmer3Client extends BaseShimmerClient {
    * held and given out together (DEV-1646; `ESTIMATE_WINDOW_MS`).
    *
    * Run on real Shimmer3s on 1 Dec 2026 (DEV-1646, bench-tools
-   * `shimmer/shimmer3-estimate-anchor.mjs`): D1E8 (RN42 v6.15), 67A0 (RN4678
-   * V1.00.5) and A615 (RN4678 V1.23), all LogAndStream v1.01.013, over classic
-   * Bluetooth, nine reads and nine streams placed within their stated
-   * uncertainty. Until DEV-1135 this client's framer could not size
+   * `shimmer/shimmer3-estimate-anchor.mjs`): B8B6 (RN42 v4.77, LogAndStream
+   * v1.01.014), D1E8 (RN42 v6.15), 67A0 (RN4678 V1.00.5) and A615 (RN4678
+   * V1.23), the last three on v1.01.013, over classic Bluetooth: twelve reads,
+   * and twelve streams placed within their stated uncertainty. Until DEV-1135
+   * this client's framer could not size
    * RWC_RESPONSE, so the call had never completed against a device before.
    *
    * @throws Error when not connected, while streaming, or when the firmware
