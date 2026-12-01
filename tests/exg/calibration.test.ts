@@ -79,10 +79,31 @@ describe('ExG millivolt conversion', () => {
     );
   });
 
-  it('falls back to gain 6 for the undefined setting 7', () => {
-    // Java answers -1 here, which would invert the signal.
+  // DEV-1635. Setting 7 is a gain the chip does not define. The Java driver
+  // reads it as -1 (SensorEXG.convertEXGGainSettingToValue) and divides by it
+  // in buildMsg (ShimmerObject.java:1766-2012): gain 1, inverted. shimmer-host-
+  // core does the same (ExgChip::gain, exg_millivolts_per_count). Until 0.5.33
+  // this test held the SDK's own fallback to gain 6 instead.
+  it('reads the undefined setting 7 as gain -1, as the Java driver does', () => {
     const b = withGain(1, 7);
-    expect(calibrateExgSample(8388607, b, 1, '24bit')).toBeCloseTo(2420 / 6, 6);
+    const java24 = (raw: number, gain: number): number =>
+      raw * ((2.42 * 1000) / gain / (Math.pow(2, 23) - 1));
+    const java16 = (raw: number, gain: number): number =>
+      raw * ((2.42 * 1000) / (gain * 2) / (Math.pow(2, 15) - 1));
+    expect(calibrateExgSample(8388607, b, 1, '24bit')).toBeCloseTo(-2420, 9);
+    for (const raw of [8388607, -8388608, 12345, -1, 0]) {
+      expect(calibrateExgSample(raw, b, 1, '24bit')).toBeCloseTo(java24(raw, -1), 9);
+    }
+    for (const raw of [32767, -32768, 1234, -1]) {
+      expect(calibrateExgSample(raw, b, 1, '16bit')).toBeCloseTo(java16(raw, -1), 9);
+    }
+    // The other channel keeps its own gain
+    expect(calibrateExgSample(8388607, b, 2, '24bit')).toBeCloseTo(2420 / 6, 9);
+    expect(summariseExgCalibration(b)).toEqual({ vrefVolts: 2.42, gainCh1: -1, gainCh2: 6 });
+  });
+
+  it('assumes the chip default, gain 6, only when the bank has not been read', () => {
+    expect(exgChannelMillivoltFactor(null, 1, '24bit')).toBeCloseTo(2420 / 6 / (2 ** 23 - 1), 15);
   });
 });
 
