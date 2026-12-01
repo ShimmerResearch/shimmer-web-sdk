@@ -11,6 +11,8 @@ import {
   shimmer3SupportsStatusRequest,
   shimmer3SupportsBatteryRequest,
   shimmer3SupportsSetFeature,
+  shimmer3SupportsRebootOnDisconnect,
+  shimmer3RebootOnDisconnectRefusal,
   SHIMMER3_STATUS_PAYLOAD_BYTES,
   FW_ID,
   ACK,
@@ -431,6 +433,34 @@ describe('shimmer3SupportsStatusRequest / shimmer3SupportsBatteryRequest (the Ja
     // The Shimmer3 threshold does not carry over to a Shimmer3R, nor to BtStream.
     expect(shimmer3SupportsSetFeature(fw(FW_ID.LOGANDSTREAM, 1, 0, 20), 10)).toBe(false);
     expect(shimmer3SupportsSetFeature(fw(FW_ID.BTSTREAM, 1, 0, 17), 3)).toBe(false);
+  });
+
+  // DEV-1655: FEATURE_REBOOT_ON_DISCONNECT came with the names record
+  // (log-and-stream-common DEV-949), not with SET_FEATURE.
+  it('arms reboot-on-disconnect from LogAndStream 1.1.4 on a Shimmer3 and 1.1.9 on a Shimmer3R', () => {
+    const can = shimmer3SupportsRebootOnDisconnect;
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 1, 4), 3)).toBe(true);
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 1, 3), 3)).toBe(false);
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 1, 9), 10)).toBe(true);
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 1, 8), 10)).toBe(false);
+    // SET_FEATURE alone is not enough
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 0, 17), 3)).toBe(false);
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 0, 52), 10)).toBe(false);
+    // A later major passes whatever its minor
+    expect(can(fw(FW_ID.LOGANDSTREAM, 2, 0, 0), 3)).toBe(true);
+    // The Shimmer3 threshold does not carry over to a Shimmer3R, nor to BtStream
+    expect(can(fw(FW_ID.LOGANDSTREAM, 1, 1, 4), 10)).toBe(false);
+    expect(can(fw(FW_ID.BTSTREAM, 1, 1, 4), 3)).toBe(false);
+  });
+
+  it('names the release and the firmware when it refuses reboot-on-disconnect', () => {
+    expect(shimmer3RebootOnDisconnectRefusal(fw(FW_ID.LOGANDSTREAM, 1, 0, 52))).toBe(
+      'Reboot-on-disconnect needs the release that brought the names record ' +
+        '(LogAndStream v1.01.004 on a Shimmer3, v1.01.009 on a Shimmer3R); this firmware is v1.00.052',
+    );
+    expect(shimmer3RebootOnDisconnectRefusal(null)).toMatch(
+      /names record .*; its firmware version could not be read$/,
+    );
   });
 
   it('serves the battery from LogAndStream 0.5.9 and BtStream 0.8.1', () => {

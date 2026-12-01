@@ -110,11 +110,14 @@ import {
 import {
   parseShimmer3DeviceVersionResponse,
   shimmer3ImuRanges,
+  shimmer3RebootOnDisconnectRefusal,
+  shimmer3SupportsRebootOnDisconnect,
   shimmer3SupportsSetFeature,
   shimmer3SupportsStatusRequest,
   shimmer3RMayRecordAudio,
   shimmer3RRecordsAudio,
   type Shimmer3DeviceVersion,
+  type Shimmer3FwVersion,
 } from '../shimmer3/protocol.js';
 import { samplingRateToDivisor } from '../shimmer3/samplingRate.js';
 import {
@@ -2650,24 +2653,49 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * active SD recording, and clears the request either way - it is strictly
    * one-shot and never carries into a later disconnect.
    *
-   * Requires firmware with FEATURE_REBOOT_ON_DISCONNECT support; firmware
-   * with SET_FEATURE but not this feature NACKs it. Firmware older than
-   * SET_FEATURE itself (`shimmer3SupportsSetFeature`) is not sent it, and
-   * this throws: there the bytes would run as commands and be ACKed.
+   * Needs the release that brought the names record: LogAndStream v1.01.004
+   * on a Shimmer3, v1.01.009 on a Shimmer3R
+   * (`shimmer3SupportsRebootOnDisconnect`). On older firmware this throws
+   * without sending anything. Firmware that has SET_FEATURE but not this
+   * feature would NACK it, and firmware older than SET_FEATURE would run the
+   * bytes as commands and ACK them.
    */
   async setRebootOnDisconnect(enabled: boolean): Promise<void> {
     if (!this._transport) throw new Error('Not connected (RX missing)');
-    if (!(await this._hasSetFeature())) {
-      throw new Error(
-        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream v1.00.017 on a Shimmer3, v1.00.052 on a Shimmer3R)',
-      );
-    }
+    const refusal = await this._rebootOnDisconnectRefusal();
+    if (refusal) throw new Error(refusal);
     this._emitStatus(`SET_FEATURE reboot-on-disconnect=${enabled ? 1 : 0} → waiting for ACK…`);
     await this._writeExpectingAck(
       new Uint8Array([OPCODES.SET_FEATURE, BT_FEATURE.REBOOT_ON_DISCONNECT, enabled ? 1 : 0]),
       1500,
     );
     this._emitStatus(`Reboot-on-disconnect ${enabled ? 'armed' : 'cleared'}`);
+  }
+
+  /**
+   * Why this firmware can't arm a reboot on disconnect, or null if it can
+   * (`shimmer3SupportsRebootOnDisconnect`: LogAndStream v1.01.004 on a
+   * Shimmer3, v1.01.009 on a Shimmer3R). A version that can't be read counts
+   * as can't.
+   *
+   * As in {@link _hasSetFeature}, the device's hardware version is read only
+   * where it decides, between the two thresholds, so firmware from v1.01.009
+   * costs no extra round trip.
+   */
+  private async _rebootOnDisconnectRefusal(): Promise<string | null> {
+    let fw: Shimmer3FwVersion | null = null;
+    try {
+      const v = await this.readFwVersion();
+      fw = { firmwareIdentifier: v.fwId, major: v.major, minor: v.minor, internal: v.patch };
+      if (shimmer3SupportsRebootOnDisconnect(fw, HW_ID.SHIMMER_3R)) return null;
+      if (shimmer3SupportsRebootOnDisconnect(fw, HW_ID.SHIMMER_3)) {
+        const { hardwareVersion } = await this.readDeviceVersion();
+        if (shimmer3SupportsRebootOnDisconnect(fw, hardwareVersion)) return null;
+      }
+    } catch {
+      // Refused below, with whatever version was read
+    }
+    return shimmer3RebootOnDisconnectRefusal(fw);
   }
 
   /**
