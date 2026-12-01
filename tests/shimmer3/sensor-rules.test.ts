@@ -480,6 +480,55 @@ describe('sensorAvailability', () => {
   });
 });
 
+// DEV-1654: the Java driver's listOfCompatibleVersionInfoExgGeneral
+// (Configuration.java:1421-1425) takes an SR37 or SR47 on a Shimmer3 but only
+// the SR47 on a Shimmer3R (svoShimmer3RExgUnifiedLogAndStream, :1364), and
+// shimmer-host-core's has_exg agrees. Until 0.5.42 an SR37 passed on a
+// Shimmer3R too.
+describe('ExG boards by generation (DEV-1654)', () => {
+  it('takes an SR37 or SR47 on a Shimmer3 and only the SR47 on a Shimmer3R', () => {
+    const exg = (generation: 'shimmer3' | 'shimmer3r', boardId: number) =>
+      sensorAvailability('EXG', state({ generation, boardId }));
+    expect(exg('shimmer3', SR_BOARD.EXG).available).toBe(true);
+    expect(exg('shimmer3', SR_BOARD.EXG_UNIFIED).available).toBe(true);
+    expect(exg('shimmer3r', SR_BOARD.EXG_UNIFIED).available).toBe(true);
+
+    const sr37 = exg('shimmer3r', SR_BOARD.EXG);
+    expect(sr37).toMatchObject({ available: false, gate: 'block' });
+    expect(sr37.reason).toBe(
+      'ExG needs an ECG/EMG board (SR37 or SR47 on a Shimmer3, SR47 on a Shimmer3R); ' +
+        'this board reports SR37.',
+    );
+  });
+
+  it('accepts either board before the generation is known', () => {
+    expect(
+      sensorAvailability('EXG', state({ generation: null, boardId: SR_BOARD.EXG })).available,
+    ).toBe(true);
+  });
+
+  it('turns ExG off on a Shimmer3R with an SR37, as a hardware violation', () => {
+    const check = checkSensorRules(
+      state({
+        generation: 'shimmer3r',
+        boardId: SR_BOARD.EXG,
+        enabledSensors: B.SENSOR_EXG1_24BIT | B.SENSOR_EXG2_24BIT | B.SENSOR_GYRO,
+        expPower: 1,
+      }),
+    );
+    expect(check.violations.map((v) => [v.kind, v.sensors])).toContainEqual(['hardware', ['EXG']]);
+    expect(check.derivations.enabledSensors & EXG_ANY_MASK).toBe(0);
+    expect(check.derivations.enabledSensors & B.SENSOR_GYRO).toBe(B.SENSOR_GYRO);
+  });
+
+  it('describes the boards the generation takes', () => {
+    expect(describeSensorRules('EXG', 'shimmer3').boards).toEqual([37, 47]);
+    expect(describeSensorRules('EXG', 'shimmer3r').boards).toEqual([47]);
+    expect(describeSensorRules('EXG').boards).toEqual([37, 47]);
+    expect(describeSensorRules('EXG', 'shimmer3r').text).toMatch(/SR47 on a Shimmer3R/);
+  });
+});
+
 describe('describeSensorRules', () => {
   it('describes GSR in the platform’s own vocabulary', () => {
     const s3r = describeSensorRules('SENSOR_GSR', 'shimmer3r');

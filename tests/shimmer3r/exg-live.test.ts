@@ -8,6 +8,7 @@ import {
   EXG_PRESET_ARRAYS,
   detectExgPreset,
   applyExgMustBeBits,
+  exgRateSettingFromFreq,
 } from '../../src/devices/exg/index.js';
 
 // EX3: live EXG GET/SET over the radio for Shimmer3R, exercised against a
@@ -125,10 +126,10 @@ describe('Shimmer3RClient EXG live GET/SET', () => {
     expect(exg2[0]).toBe(8);
   });
 
-  it('writeExgConfig sends SET {0x61,chip,0,10,...} per chip, injects the 3R oversampling ratio into REG1, and read-back-verifies', async () => {
+  it('writeExgConfig sends SET {0x61,chip,0,10,...} per chip, injects the ExG data rate into REG1, and read-back-verifies', async () => {
     const dev = exgDevice();
     const { t, client } = await connected(dev);
-    client.samplingRateHz = 1000; // getOversamplingRatioADS1292R(1000) = 4
+    client.samplingRateHz = 32768 / 32; // 1024 Hz → setExGRateFromFreq gives 4 (2 kHz)
 
     const ecg1 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg1);
     const ecg2 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg2);
@@ -140,9 +141,8 @@ describe('Shimmer3RClient EXG live GET/SET', () => {
     expect(sets[1][1]).toBe(1); // chip 1
     expect(Array.from(sets[0].slice(0, 4))).toEqual([0x61, 0, 0, 10]);
 
-    // REG1 (instruction byte 4) low 3 bits carry the oversampling ratio.
-    const ratio = getOversamplingRatioADS1292R(1000);
-    expect(ratio).toBe(4);
+    // REG1 (instruction byte 4) low 3 bits carry the data rate.
+    expect(exgRateSettingFromFreq(1024)).toBe(4);
     expect(sets[0][4] & 0x07).toBe(4);
     expect(sets[1][4] & 0x07).toBe(4);
     // Upper bits of REG1 preserved from the ECG preset (0x02 → 0x00 after mask, |4).
@@ -150,6 +150,41 @@ describe('Shimmer3RClient EXG live GET/SET', () => {
 
     // The stored device banks match what was written (read-back succeeded).
     expect(dev.banks[0][4]).toBe(ecg1[4]);
+  });
+
+  // DEV-1654: the rate is the Java driver's setExGRateFromFreq
+  // (ShimmerObject.java:8374-8396), which shimmer-host-core follows
+  // (configure.rs exg_rate): above 8 kHz it falls back to 2 (500 Hz). Until
+  // 0.5.42 the client used getOversamplingRatioADS1292R, which kept 6 (8 kHz)
+  // there. The client's rate is always 32768/divider, so the two rules differ
+  // at dividers 1-4 alone.
+  it('writes the Java driver’s ExG data rate at every divider, 500 Hz above 8 kHz (DEV-1654)', async () => {
+    const differ: number[] = [];
+    for (let divider = 1; divider <= 0xffff; divider++) {
+      const hz = 32768 / divider;
+      if (getOversamplingRatioADS1292R(hz) !== exgRateSettingFromFreq(hz)) differ.push(divider);
+    }
+    expect(differ).toEqual([1, 2, 3, 4]);
+
+    for (const [divider, expected] of [
+      [1, 2], // 32768 Hz
+      [4, 2], // 8192 Hz
+      [5, 6], // 6553.6 Hz
+      [640, 0], // 51.2 Hz
+    ] as const) {
+      const dev = exgDevice();
+      const { t, client } = await connected(dev);
+      client.samplingRateHz = 32768 / divider;
+      await client.writeExgConfig(
+        Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg1),
+        Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg2),
+      );
+      const sets = t.writes.filter((w) => w.bytes[0] === SET_EXG).map((w) => w.bytes);
+      expect(
+        sets.map((s) => s[4] & 0x07),
+        `divider ${divider}`,
+      ).toEqual([expected, expected]);
+    }
   });
 
   it('writeExgConfig throws when the read-back does not match', async () => {

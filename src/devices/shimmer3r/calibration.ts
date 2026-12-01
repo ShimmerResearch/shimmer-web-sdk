@@ -97,6 +97,13 @@ export function nudgeGsrResistance(gsrResistanceKOhms: number, gsrRangeSetting: 
  *
  * This value is ORed into the lower 3 bits of ExG config byte index 4.
  *
+ * Not the Java driver's rule, and since 0.5.42 the client no longer uses it
+ * (DEV-1654): it switches at strict `<` thresholds and gives 6 (8 kHz) above
+ * 8 kHz, where `SensorEXG.setExGRateFromFreq` gives 2 (500 Hz). Use
+ * `exgRateSettingFromFreq`, which is that rule. Kept for callers that import it.
+ *
+ * @deprecated Use `exgRateSettingFromFreq`, the Java driver's rule (DEV-1654).
+ *
  * @param samplingRate Shimmer3R sampling rate in Hz (must be ≥ 0).
  * @returns Oversampling ratio index 0–6.
  */

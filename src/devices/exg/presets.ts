@@ -66,7 +66,7 @@ export const EXG_PRESET_ARRAYS = Object.freeze({
     exg1: Object.freeze([2, 160, 16, 105, 96, 32, 0, 0, 2, 3]),
     exg2: Object.freeze([2, 160, 16, 225, 225, 0, 0, 0, 2, 1]),
   },
-  /** ShimmerObject.setEXGTestSignal (:7471): gain 1, 1 kHz square-wave test signal on all four channels. */
+  /** ShimmerObject.setEXGTestSignal (:7471): gain 1, 1 Hz square-wave test signal on all four channels. */
   'test-signal': {
     exg1: Object.freeze([2, 163, 16, 21, 21, 0, 0, 0, 2, 1]),
     exg2: Object.freeze([2, 163, 16, 21, 21, 0, 0, 0, 2, 1]),
@@ -228,16 +228,40 @@ export function detectExgReferenceMode(
 ): ExgReferenceMode {
   const preset = detectExgPreset(exg1, exg2, enabledSensors);
   if (preset !== 'custom' && preset !== 'off') return preset;
+  return preset === 'custom' && isExgThreeUnipolar(exg1, exg2, enabledSensors)
+    ? 'three-unipolar'
+    : 'custom';
+}
+
+/**
+ * Whether the chips hold three unipolar inputs: the Java driver's
+ * `isEXGUsingDefaultThreeUnipolarConfiguration` (`ShimmerObject.java:8329-8339`),
+ * both chips enabled at one resolution, chip 1's two channels and chip 2's
+ * channel 2 with RLDIN to the negative input, and chip 2's channel 1 shorted.
+ * It reads those registers alone and checks no other mode first, so banks that
+ * also have respiration on still count, as in shimmer-host-core
+ * (`is_three_unipolar`).
+ *
+ * @param enabledSensors as for {@link detectExgPreset}: without it the
+ *   resolution gate is relaxed and the registers alone decide.
+ */
+export function isExgThreeUnipolar(
+  exg1: Uint8Array,
+  exg2: Uint8Array,
+  enabledSensors?: number,
+): boolean {
   const flags = enabledSensors != null ? resolutionFlags(enabledSensors) : null;
   const bothChips = flags
     ? (flags.exg1_16 && flags.exg2_16) || (flags.exg1_24 && flags.exg2_24)
     : true;
-  const threeUnipolar =
+  // RLDIN_TO_NEG=7, SHORTED=1 (ExGConfigBytesDetails.java:196-234).
+  return (
+    bothChips &&
     (exg1[3] & 0x0f) === 7 &&
     (exg1[4] & 0x0f) === 7 &&
     (exg2[3] & 0x0f) === 1 &&
-    (exg2[4] & 0x0f) === 7;
-  return preset === 'custom' && bothChips && threeUnipolar ? 'three-unipolar' : 'custom';
+    (exg2[4] & 0x0f) === 7
+  );
 }
 
 /** Human-readable label for a detected preset (for read-only display). */

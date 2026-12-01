@@ -33,6 +33,22 @@ const respBanks = (): ExgBanks => ({
   exg2: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS.respiration.exg2])),
 });
 
+/** A preset's banks, must-be bits applied. */
+const presetBanks = (name: keyof typeof EXG_PRESET_ARRAYS): ExgBanks => ({
+  exg1: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg1])),
+  exg2: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg2])),
+});
+
+/** Three unipolar inputs: RLDIN to the negative input, chip 2's channel 1 shorted. */
+const threeUnipolarBanks = (): ExgBanks => {
+  const b = presetBanks('custom');
+  b.exg1[3] = (b.exg1[3] & 0xf0) | 7;
+  b.exg1[4] = (b.exg1[4] & 0xf0) | 7;
+  b.exg2[3] = (b.exg2[3] & 0xf0) | 1;
+  b.exg2[4] = (b.exg2[4] & 0xf0) | 7;
+  return b;
+};
+
 /** All must-be bits present in a bank (so a knob edit never drops them). */
 function expectMustBe(bank: Uint8Array) {
   expect(bank[1] & 0x80).toBe(0x80); // CONFIG2 bit7
@@ -222,6 +238,55 @@ describe('lead-off detection macro (SensorEXG.setEXGLeadOffCurrentMode)', () => 
   });
 });
 
+// DEV-1654: ShimmerObject.setEXGLeadOffCurrentMode(1) (ShimmerObject.java:8121-8150;
+// SensorEXG.java:2508-2545 the same) senses chip 1's CH2 positive, CH1 positive
+// and CH1 negative inputs, and chip 2's CH2 positive, except that with three
+// unipolar inputs (isEXGUsingDefaultThreeUnipolarConfiguration, :8329-8339) it
+// leaves chip 1's CH1 negative off: there it is RLDIN. shimmer-host-core
+// set_lead_off_detection does the same. Until 0.5.42 the SDK sensed it in every
+// mode.
+describe('lead-off detection with three unipolar inputs (DEV-1654)', () => {
+  /** LOFF_SENS (bank byte 6) bits 3-0: CH2 negative, CH2 positive, CH1 negative, CH1 positive. */
+  const sensed = (bank: Uint8Array): number => bank[6] & 0x0f;
+
+  it('leaves chip 1’s CH1 negative input unsensed, and sets the rest as the driver does', () => {
+    const base = threeUnipolarBanks();
+    expect(detectExgReferenceMode(base.exg1, base.exg2)).toBe('three-unipolar');
+    const dc = updateExgSetting(base, 'leadOffDetection', 1);
+
+    expect(sensed(dc.exg1)).toBe(0b0101); // CH2 positive, CH1 positive
+    expect(sensed(dc.exg2)).toBe(0b0100); // CH2 positive
+    for (const bank of [dc.exg1, dc.exg2]) {
+      const d = decodeExgRegisters(bank);
+      expect(d.leadOff.detectionEnabled).toBe(true); // comparators on
+      expect(d.leadOff.frequency.value).toBe(0); // DC
+      expect(d.leadOff.current.value).toBe(1); // 22 nA
+      expect(d.leadOff.comparatorThreshold.value).toBe(2); // Pos90/Neg10
+    }
+    expect(decodeExgRegisters(dc.exg1).rld.leadOffSenseFunction.value).toBe(1);
+    expect(readExgKnobs(dc).leadOffDetection).toBe(1);
+
+    const off = updateExgSetting(dc, 'leadOffDetection', 0);
+    expect([sensed(off.exg1), sensed(off.exg2)]).toEqual([0, 0]);
+    expect(readExgKnobs(off).leadOffDetection).toBe(0);
+  });
+
+  it('still senses chip 1’s CH1 negative input in every other mode', () => {
+    for (const name of ['ecg', 'emg', 'test-signal', 'respiration', 'custom'] as const) {
+      const dc = updateExgSetting(presetBanks(name), 'leadOffDetection', 1);
+      expect(sensed(dc.exg1), name).toBe(0b0111);
+      expect(sensed(dc.exg2), name).toBe(0b0100);
+    }
+  });
+
+  it('goes by the input registers alone, as the driver does, so respiration on does not change it', () => {
+    const b = threeUnipolarBanks();
+    b.exg2[8] |= 0xc0; // chip 2 respiration demodulation and modulation on
+    expect(detectExgReferenceMode(b.exg1, b.exg2)).toBe('respiration');
+    expect(sensed(updateExgSetting(b, 'leadOffDetection', 1).exg1)).toBe(0b0101);
+  });
+});
+
 describe('validation errors', () => {
   it('unknown field name throws UnknownExgKnobError', () => {
     expect(() => updateExgSetting(ecgBanks(), 'nope' as ExgKnobField, 0)).toThrow(
@@ -287,19 +352,8 @@ describe('readExgKnobs round-trips through updateExgSetting', () => {
 // SensorEXG.java:119-130; shimmer-host-core exg.rs REFERENCE_ELECTRODE).
 // Until 0.5.33 the "All" list was offered in every mode.
 describe('reference electrodes by ExG mode (DEV-1635)', () => {
-  const preset = (name: keyof typeof EXG_PRESET_ARRAYS): ExgBanks => ({
-    exg1: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg1])),
-    exg2: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg2])),
-  });
-  /** Three unipolar inputs: RLDIN to the negative input, chip 2's channel 1 shorted. */
-  const threeUnipolar = (): ExgBanks => {
-    const b = preset('custom');
-    b.exg1[3] = (b.exg1[3] & 0xf0) | 7;
-    b.exg1[4] = (b.exg1[4] & 0xf0) | 7;
-    b.exg2[3] = (b.exg2[3] & 0xf0) | 1;
-    b.exg2[4] = (b.exg2[4] & 0xf0) | 7;
-    return b;
-  };
+  const preset = presetBanks;
+  const threeUnipolar = threeUnipolarBanks;
   const values = (b: ExgBanks): number[] =>
     exgKnobOptions('referenceElectrode', b).map((o) => o.value);
 

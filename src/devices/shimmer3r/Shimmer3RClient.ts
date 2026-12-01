@@ -35,6 +35,7 @@ import {
   exgBanksEqualIgnoringStatus,
   applyExgPreset,
   clearExgResolutionFlags,
+  exgRateSettingFromFreq,
   type ExgChipIndex,
   type ApplicableExgPreset,
   type ExgResolution,
@@ -66,7 +67,6 @@ import {
 } from '../calibration/gyroOnTheFly.js';
 import type { ExgBanks } from '../exg/knobs.js';
 import { parsePressureCalibrationResponse, type PressureCalibration } from '../pressure/index.js';
-import { getOversamplingRatioADS1292R } from './calibration.js';
 import {
   concatU8,
   u16le,
@@ -3905,19 +3905,23 @@ export class Shimmer3RClient extends BaseShimmerClient {
   }
 
   /**
-   * Shimmer3R-only: overwrite REG1's (bank byte 0) low 3 bits with the ADS1292R
-   * oversampling ratio for the current sampling rate. This reproduces exactly
-   * what the previous `_writeExgPages` did — `exg[4] = ((exg[4] >> 3) << 3) |
-   * ratio`, where byte 4 of the old 14-byte instruction was register byte 0 — and
-   * keeps using {@link getOversamplingRatioADS1292R} rather than the codec's
-   * `exgRateSettingFromFreq`. The two disagree on purpose: this one uses strict
-   * `<` thresholds (calibration.ts:89, the live-BT path) where the docked
-   * InfoMem/config-generation path uses `<=` (SensorEXG.setExGRateFromFreq), so
-   * they differ at exactly the boundary rates. Classic Shimmer3 does neither —
-   * ShimmerBluetooth.writeEXGConfiguration writes reg[0] verbatim (:4224).
+   * Overwrite REG1's (bank byte 0) low 3 bits, the ADS1292R data rate, with the
+   * setting for the current sampling rate, as the previous `_writeExgPages` did
+   * (`exg[4] = ((exg[4] >> 3) << 3) | ratio`, byte 4 of the old 14-byte
+   * instruction being register byte 0).
+   *
+   * The setting is `exgRateSettingFromFreq`, the Java driver's
+   * `setExGRateFromFreq` (`ShimmerObject.java:8374-8396`), which shimmer-host-core
+   * follows too (`configure.rs` `exg_rate`). The driver writes the banks verbatim
+   * (`ShimmerBluetooth.writeEXGConfiguration`, :5049-5052) with the rate
+   * setExGRateFromFreq put in them when the preset was built (`setDefaultExgCommon`,
+   * `ShimmerObject.java:7606`), and no Java path keeps 8 kHz above 8 kHz. Until
+   * 0.5.42 this used `getOversamplingRatioADS1292R` (calibration.ts), which does: the client's
+   * rates are 32768/divider, so the two differed only at dividers 1-4 (8192 Hz and
+   * up), where it wrote 8 kHz and the driver writes 500 Hz (DEV-1654).
    */
   private _injectOversamplingRatio(bank: Uint8Array): Uint8Array {
-    const ratio = getOversamplingRatioADS1292R(this.samplingRateHz);
+    const ratio = exgRateSettingFromFreq(this.samplingRateHz);
     const out = new Uint8Array(bank);
     out[0] = (((out[0] >> 3) << 3) | ratio) & 0xff;
     return out;
