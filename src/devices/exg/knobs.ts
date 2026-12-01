@@ -20,7 +20,8 @@
  *                 RLD-input bits on CHIP1 only (:2483-2489).
  *       · Lead-off detection — setEXGLeadOffCurrentMode(mode) flips comparators /
  *                 RLD sense / per-lead detect bits across BOTH chips
- *                 (:2495-2575); Off=0 / DC=1 ported (AC=2 descoped, GUI omits it).
+ *                 (:2495-2575); Off=0 / DC=1 ported, three-unipolar branch
+ *                 included (AC=2 descoped, GUI omits it).
  *       · Lead-off current — setEXGLeadOffDetectionCurrent(v) REG3 both chips
  *                 (:2600-2604).
  *       · Lead-off comparator threshold — setEXGLeadOffComparatorTreshold(v) REG3
@@ -60,7 +61,7 @@ import {
   RESPIRATION_PHASE_32KHZ_LABELS,
   RESPIRATION_PHASE_64KHZ_LABELS,
 } from './registers.js';
-import { detectExgPreset, detectExgReferenceMode } from './presets.js';
+import { detectExgPreset, detectExgReferenceMode, isExgThreeUnipolar } from './presets.js';
 
 // --------------------------------------------------------------------------
 // Types
@@ -259,11 +260,18 @@ function setBoth(
 
 /**
  * Port of SensorEXG.setEXGLeadOffCurrentMode for the two GUI-exposed modes
- * (Off=0, DC Current=1). AC current (mode 2) and the three-unipolar branch are
- * descoped (docs/handoff/13 EX4); the bipolar branch is used for DC.
+ * (Off=0, DC Current=1). AC current (mode 2) is descoped (docs/handoff/13 EX4).
+ *
+ * DC with three unipolar inputs leaves chip 1's CH1 negative lead-off sense
+ * off, as the driver's branch for them does (`ShimmerObject.java:8126-8135`,
+ * `SensorEXG.java:2514-2523`; shimmer-host-core `set_lead_off_detection`): in
+ * that mode CH1's negative input is RLDIN, not an electrode. Until 0.5.42 the
+ * SDK set it in every mode (DEV-1654). The knob is given no sensor bitmap, so
+ * the registers alone decide, as they do for the reference-electrode list.
  */
 function applyLeadOffDetection(banks: ExgBanks, mode: number): void {
   const isEmg = detectExgPreset(banks.exg1, banks.exg2) === 'emg';
+  const threeUnipolar = isExgThreeUnipolar(banks.exg1, banks.exg2);
   if (mode === 0) {
     // OFF — SensorEXG.java:2496-2507.
     setBoth(banks, 'leadOffFrequency', 0); // DC
@@ -277,14 +285,14 @@ function applyLeadOffDetection(banks: ExgBanks, mode: number): void {
     if (isEmg) setExgFieldPreserving(banks.exg2, 'ch2PowerDown', 1);
     return;
   }
-  // DC Current — SensorEXG.java:2508-2545 (bipolar / non-unipolar branch).
-  // Chip 1.
+  // DC Current — SensorEXG.java:2508-2545.
+  // Chip 1: CH1's negative input is sensed unless it is RLDIN (three unipolar).
   setExgFieldPreserving(banks.exg1, 'leadOffFrequency', 0); // DC
   setExgFieldPreserving(banks.exg1, 'leadOffComparators', 1); // ON
   setExgFieldPreserving(banks.exg1, 'rldLeadOffSenseFunction', 1); // ON
   setExgFieldPreserving(banks.exg1, 'ch2LeadOffDetectNegInputs', 0);
   setExgFieldPreserving(banks.exg1, 'ch2LeadOffDetectPosInputs', 1);
-  setExgFieldPreserving(banks.exg1, 'ch1LeadOffDetectNegInputs', 1);
+  setExgFieldPreserving(banks.exg1, 'ch1LeadOffDetectNegInputs', threeUnipolar ? 0 : 1);
   setExgFieldPreserving(banks.exg1, 'ch1LeadOffDetectPosInputs', 1);
   setExgFieldPreserving(banks.exg1, 'leadOffCurrent', 1); // 22 nA
   setExgFieldPreserving(banks.exg1, 'comparatorThreshold', 2); // Pos90/Neg10

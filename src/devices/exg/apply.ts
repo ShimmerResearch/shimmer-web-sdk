@@ -95,12 +95,11 @@ export function exgConflictingSensors(
 /**
  * Map a device sampling rate (Hz) to the ADS1292R REG1 data-rate setting (0-6).
  * Byte-for-byte port of SensorEXG.setExGRateFromFreq (SensorEXG.java:2784-2806),
- * including the >8 kHz → 500 Hz fallback. NB the thresholds are `<=` here,
- * distinct from the Shimmer3R live-BT oversampling helper
- * `getOversamplingRatioADS1292R` (calibration.ts:89) which uses strict `<` and
- * so differs at the exact boundary rates — that helper is the live-BT streaming
- * path and is deliberately NOT used for the docked InfoMem write, which mirrors
- * the desktop config-generation path (this function).
+ * including the >8 kHz → 500 Hz fallback. Both the docked InfoMem write and,
+ * since 0.5.42, the live ExG register write (`Shimmer3RClient.writeExgConfig`)
+ * use it (DEV-1654). The older `getOversamplingRatioADS1292R` (shimmer3r
+ * calibration.ts) is not the driver's rule: it uses strict `<` and keeps 8 kHz
+ * above 8 kHz.
  */
 export function exgRateSettingFromFreq(freq: number): number {
   if (freq <= 125) return 0; // 125 Hz

@@ -286,12 +286,19 @@ export const SR_BOARD = Object.freeze({
 export type SensorGate = 'block' | 'warn';
 
 interface HardwareRule {
+  /** The boards that carry the sensor, on any generation it exists on. */
   boards: readonly number[];
+  /** A generation that takes fewer of {@link boards}, where one does. */
+  boardsByGeneration?: Readonly<Partial<Record<ShimmerGeneration, readonly number[]>>>;
   generations: readonly ShimmerGeneration[];
   gate: SensorGate;
   /** What to call the hardware this sensor needs. */
   needs: string;
 }
+
+/** The boards a rule accepts on a generation; all of them when it is not known. */
+const boardsFor = (rule: HardwareRule, generation?: ShimmerGeneration | null): readonly number[] =>
+  (generation && rule.boardsByGeneration?.[generation]) || rule.boards;
 
 /**
  * What board and platform each sensor needs.
@@ -328,9 +335,14 @@ const HARDWARE_RULES: Readonly<Partial<Record<SensorRuleKey, HardwareRule>>> = O
   },
   EXG: {
     boards: [SR_BOARD.EXG, SR_BOARD.EXG_UNIFIED],
+    // A Shimmer3R takes only the SR47: listOfCompatibleVersionInfoExgGeneral
+    // (Configuration.java:1421-1425) lists svoShimmer3RExgUnifiedLogAndStream
+    // (:1364) and no SR37 entry for it; shimmer-host-core `has_exg` agrees.
+    // Until 0.5.42 an SR37 was accepted on a Shimmer3R too (DEV-1654).
+    boardsByGeneration: { shimmer3r: [SR_BOARD.EXG_UNIFIED] },
     generations: ['shimmer3', 'shimmer3r'],
     gate: 'block',
-    needs: 'an ECG/EMG board (SR37 or SR47)',
+    needs: 'an ECG/EMG board (SR37 or SR47 on a Shimmer3, SR47 on a Shimmer3R)',
   },
   SENSOR_INT_A0: {
     boards: [
@@ -608,7 +620,9 @@ export function sensorAvailability(key: SensorRuleKey, state: SensorRuleState): 
     };
   }
   const boardId = state.boardId as number;
-  if (rule.boards.includes(boardId)) return { available: true, gate: null, reason: null };
+  if (boardsFor(rule, state.generation).includes(boardId)) {
+    return { available: true, gate: null, reason: null };
+  }
   return {
     available: rule.gate === 'warn',
     gate: rule.gate,
@@ -651,7 +665,7 @@ export function describeSensorRules(
     bit,
     conflicts: conflicts.map((c) => ({ key: c.key, firmware: c.firmware })),
     requiresExpPower: requiresExpansionPower(key),
-    boards: rule?.boards ?? null,
+    boards: rule ? boardsFor(rule, generation) : null,
     generations: rule?.generations ?? null,
     text: lines.join('\n'),
   };
@@ -781,7 +795,7 @@ function preferredConnectorOwner(state: SensorRuleState): SensorRuleKey {
   if (board != null) {
     for (const key of CONNECTOR_OWNERS) {
       const rule = hardwareRuleFor(key);
-      if (rule?.boards.includes(board)) return key;
+      if (rule && boardsFor(rule, state.generation).includes(board)) return key;
     }
   }
   return 'EXG';

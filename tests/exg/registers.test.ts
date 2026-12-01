@@ -66,7 +66,7 @@ describe('decodeExgRegisters', () => {
   it('decodes the test-signal reference bank (both channels = test signal, gain 1)', () => {
     const d = decodeExgRegisters(u8(EXG_PRESET_ARRAYS['test-signal'].exg1));
     expect(d.testSignal.enabled.value).toBe(1);
-    expect(d.testSignal.frequency).toEqual({ value: 1, label: '1 kHz Square Wave' });
+    expect(d.testSignal.frequency).toEqual({ value: 1, label: '1 Hz Square Wave' }); // SBAS502C Table 19
     expect(d.ch1.inputSelection.value).toBe(5);
     expect(d.ch2.inputSelection.value).toBe(5);
     expect(d.ch1.gain.gain).toBe(1);

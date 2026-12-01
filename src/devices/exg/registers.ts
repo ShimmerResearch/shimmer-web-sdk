@@ -45,8 +45,14 @@ export const DATA_RATE_LABELS = [
 ] as const;
 /** REG2 voltage reference (ExGConfigBytesDetails.java:142-143). */
 export const VOLTAGE_REFERENCE_LABELS = ['2.42 V', '4.033 V'] as const;
-/** REG2 test-signal frequency (ExGConfigBytesDetails.java:154-155). */
-export const TEST_SIGNAL_FREQUENCY_LABELS = ['DC', '1 kHz Square Wave'] as const;
+/**
+ * REG2 test-signal frequency (CONFIG2 bit 0, TEST_FREQ). Setting 1 is a 1 Hz
+ * square wave, of amplitude ±(VREFP − VREFN)/2400 from INT_TEST: TI ADS1292R
+ * datasheet SBAS502C, section 8.6.1.3, Table 19. The Java driver's label said
+ * "1 kHz Square Wave" (ExGConfigBytesDetails.java:154-155), as the SDK's did
+ * until 0.5.42; DEV-1654 corrects both.
+ */
+export const TEST_SIGNAL_FREQUENCY_LABELS = ['DC', '1 Hz Square Wave'] as const;
 /** REG3 lead-off comparator threshold 0-7 (SensorEXG.java:136). */
 export const COMPARATOR_THRESHOLD_LABELS = [
   'Pos:95%-Neg:5%',
