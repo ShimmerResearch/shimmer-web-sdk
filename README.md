@@ -230,6 +230,15 @@ Shimmer3R — its packet timestamp is the low 24 bits of the same counter
 `GET_RWC` returns), `rwc-estimated` (Shimmer3, from the request round trip, with
 the uncertainty stated), or `host` (no device clock; the Consensys method).
 
+A Shimmer3's `rwc-estimated` stream is placed by the packet that arrived soonest
+after it was sampled, among the first half-second of arrivals
+(`ESTIMATE_WINDOW_MS`), not by the first packet, which is the slowest. So the
+first half-second of such a stream is held and given to `onStreamFrame`
+together, about half a second late, its `Timestamp_Unix` moved to that
+placement; `timelineState.settling` is true meanwhile. The stated uncertainty
+is half the round trip; the fastest packet's own delay adds to it, always late.
+No other stream is held.
+
 The same unwrap also has to tell a pair of packets delivered out of order from
 a genuine roll-over, and the two look identical in the counter alone — a step
 backwards. What separates them is size, so the timeline is told the sampling

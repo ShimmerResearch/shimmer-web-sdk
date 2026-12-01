@@ -1032,9 +1032,12 @@ export class Shimmer3Client extends BaseShimmerClient {
    * packet with the least delay in the first half-second, so that much of it is
    * held and given out together (DEV-1646; `ESTIMATE_WINDOW_MS`).
    *
-   * HARDWARE-VERIFY: not run on a real Shimmer3. Until DEV-1135 this client's
-   * framer could not size RWC_RESPONSE, so the call has never completed against
-   * a device.
+   * Run on real Shimmer3s on 1 Dec 2026 (DEV-1646, bench-tools
+   * `shimmer/shimmer3-estimate-anchor.mjs`): D1E8 (RN42 v6.15), 67A0 (RN4678
+   * V1.00.5) and A615 (RN4678 V1.23), all LogAndStream v1.01.013, over classic
+   * Bluetooth, nine reads and nine streams placed within their stated
+   * uncertainty. Until DEV-1135 this client's framer could not size
+   * RWC_RESPONSE, so the call had never completed against a device before.
    *
    * @throws Error when not connected, while streaming, or when the firmware
    *   does not serve the command.
