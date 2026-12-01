@@ -7,6 +7,7 @@ import {
   type VerisenseHardwareRevisionSource,
   type VerisenseHardwareSensorSupport,
 } from './hardwareModels.js';
+import { verisensePpgFwControlActive } from './hubPpg.js';
 
 export type VerisenseOperationalFieldKind =
   'bit' | 'u8' | 'u16' | 'u32' | 'inactiveResume' | 'inactiveMinutes';
@@ -167,6 +168,50 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
     options: [
       [0, 'Zinc-Air'],
       [1, 'NiMH'],
+    ],
+  },
+  // GEN_CFG_3 bit 7 (DEV-1624). The firmware acts on it only on a
+  // second-generation Pulse+ from 2.02.000, with a green, IR or red channel
+  // enabled and ALGO_HUB_EN clear: see verisensePpgFwControlActive (hubPpg.ts).
+  {
+    key: 'PPG_FW_CONTROL',
+    label: 'PPG Run by Firmware',
+    desc:
+      'Pulse+ (SR68-9/10), firmware 2.02.000 or later: the firmware runs the PPG itself, ' +
+      'with no hub algorithm, using PPG MA Default, the two PPG MA Max fields, PPG AGC ' +
+      'Target %, PPG MA LED Pilot and Proximity/AGC Mode (a 0 there is used as 0). Runs at ' +
+      'PPG Sample Rate / PPG Sample Averaging, up to 200 Hz: a faster setting runs at a ' +
+      'lower Sample Rate. No heart rate or SpO2. Needs a green, IR or red channel. Ignored ' +
+      'while Algorithm Hub is on, and by earlier firmware',
+    kind: 'bit',
+    index: OP_IDX.GEN_CFG_3,
+    shift: 7,
+    width: 1,
+    options: [
+      [0, 'Disabled'],
+      [1, 'Enabled'],
+    ],
+  },
+  // GEN_CFG_3 bit 6 (DEV-1629). Was PPG_VIA_HUB, reserved from 2.01.000 and
+  // never written by a released host. The firmware acts on it only on a
+  // second-generation Pulse+ from 2.02.000, with a green, IR or red channel
+  // enabled: see verisensePpgBothPdsActive (hubPpg.ts).
+  {
+    key: 'PPG_BOTH_PDS',
+    label: 'PPG Both Photodiodes',
+    desc:
+      'Pulse+ (SR68-9/10), firmware 2.02.000 or later: record both photodiodes of each ' +
+      'enabled PPG colour, six values a sample with all three instead of three: green on ' +
+      'PD1 and PD3, IR and red on PD2 and PD1. The second of each is not gain-regulated and ' +
+      'can read full scale. With the hub algorithm or the firmware-run PPG, at either rate. ' +
+      'Ignored by earlier firmware',
+    kind: 'bit',
+    index: OP_IDX.GEN_CFG_3,
+    shift: 6,
+    width: 1,
+    options: [
+      [0, 'Disabled'],
+      [1, 'Enabled'],
     ],
   },
   {
@@ -698,25 +743,42 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'LSM6DSV_ODR_XL',
     label: 'LSM6DSV Accel ODR',
-    desc: 'Accel ODR (LSM6DSV ODR_XL datasheet register value)',
+    desc: 'Accel ODR (LSM6DSV ODR_XL datasheet register value). 1.875 Hz is a low-power rate only, and 7.5 Hz and 480 Hz up are high-performance only (datasheet DS13476 Table 51). A rate the Accel Mode does not have runs at the nearest one it does (checkVerisenseLsm6dsvConfig).',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_0,
     shift: 0,
     width: 4,
     options: [
       [0, 'Off'],
-      [1, '1.875 Hz'],
-      [2, '7.5 Hz'],
+      [1, '1.875 Hz (low-power only)'],
+      [2, '7.5 Hz (high-performance only)'],
       [3, '15 Hz'],
       [4, '30 Hz'],
       [5, '60 Hz'],
       [6, '120 Hz'],
       [7, '240 Hz'],
-      [8, '480 Hz'],
-      [9, '960 Hz'],
-      [10, '1920 Hz'],
-      [11, '3840 Hz'],
-      [12, '7680 Hz'],
+      [8, '480 Hz (high-performance only)'],
+      [9, '960 Hz (high-performance only)'],
+      [10, '1920 Hz (high-performance only)'],
+      [11, '3840 Hz (high-performance only)'],
+      [12, '7680 Hz (high-performance only)'],
+    ],
+  },
+  {
+    // DEV-1638. Byte 18 bits 7..6 were unused and 0, so an older config, and
+    // firmware before VERISENSE_LSM6DSV_OP_MODES_MIN_FW, run high-performance.
+    key: 'LSM6DSV_OP_MODE_XL',
+    label: 'LSM6DSV Accel Mode',
+    desc: 'Accel operating mode. Low-power modes average 2, 4 or 8 samples and have only 1.875, 15, 30, 60, 120 and 240 Hz. Firmware without DEV-1638 ignores this and runs high-performance.',
+    kind: 'bit',
+    index: OP_IDX.LSM6DSV_CFG_0,
+    shift: 6,
+    width: 2,
+    options: [
+      [0, 'High-performance'],
+      [1, 'Low-power 1 (2 samples averaged)'],
+      [2, 'Low-power 2 (4 samples averaged)'],
+      [3, 'Low-power 3 (8 samples averaged)'],
     ],
   },
   {
@@ -737,25 +799,24 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'LSM6DSV_ODR_G',
     label: 'LSM6DSV Gyro ODR',
-    desc: 'Gyro ODR (LSM6DSV ODR_G datasheet register value)',
+    desc: 'Gyro ODR (LSM6DSV ODR_G datasheet register value). The gyro has no 1.875 Hz: code 1 is reserved (datasheet DS13476 Table 54). 480 Hz up are high-performance only.',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_1,
     shift: 0,
     width: 4,
     options: [
       [0, 'Off'],
-      [1, '1.875 Hz'],
       [2, '7.5 Hz'],
       [3, '15 Hz'],
       [4, '30 Hz'],
       [5, '60 Hz'],
       [6, '120 Hz'],
       [7, '240 Hz'],
-      [8, '480 Hz'],
-      [9, '960 Hz'],
-      [10, '1920 Hz'],
-      [11, '3840 Hz'],
-      [12, '7680 Hz'],
+      [8, '480 Hz (high-performance only)'],
+      [9, '960 Hz (high-performance only)'],
+      [10, '1920 Hz (high-performance only)'],
+      [11, '3840 Hz (high-performance only)'],
+      [12, '7680 Hz (high-performance only)'],
     ],
   },
   {
@@ -787,6 +848,20 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
       [1, '30 Hz (LIS2MDL 50 Hz)'],
       [2, '60 Hz (LIS2MDL 100 Hz)'],
       [3, '120 Hz (LIS2MDL 100 Hz)'],
+    ],
+  },
+  {
+    // DEV-1638. Byte 20 bit 2 was unused and 0.
+    key: 'LSM6DSV_OP_MODE_G',
+    label: 'LSM6DSV Gyro Mode',
+    desc: 'Gyro operating mode. Low-power has 7.5 to 240 Hz only. Firmware without DEV-1638 ignores this and runs high-performance.',
+    kind: 'bit',
+    index: OP_IDX.LSM6DSV_CFG_2,
+    shift: 2,
+    width: 1,
+    options: [
+      [0, 'High-performance'],
+      [1, 'Low-power'],
     ],
   },
 
@@ -1109,7 +1184,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'SMP_AVE',
     label: 'PPG Sample Averaging',
-    desc: 'FIFO sample averaging',
+    desc:
+      'FIFO sample averaging. With PPG Run by Firmware the PPG rate is PPG Sample Rate ' +
+      'divided by this, up to 200 Hz',
     kind: 'bit',
     index: OP_IDX.PPG_FIFO_CONFIG,
     shift: 5,
@@ -1143,7 +1220,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_SR',
     label: 'PPG Sample Rate',
-    desc: 'PPG sample rate',
+    desc:
+      'PPG sample rate. With PPG Run by Firmware the PPG rate is this divided by PPG ' +
+      'Sample Averaging, up to 200 Hz: a faster pair runs at a lower Sample Rate',
     kind: 'bit',
     index: OP_IDX.PPG_MODE_CONFIG2,
     shift: 2,
@@ -1177,7 +1256,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_DEFAULT',
     label: 'PPG MA Default',
-    desc: 'Default LED current (mA)',
+    desc:
+      'Default LED current (mA). On a Pulse+ (SR68-9/10) with PPG Run by Firmware: the ' +
+      'current at start, and the fixed current when Proximity/AGC Mode is 0',
     kind: 'u8',
     index: OP_IDX.PPG_MA_DEFAULT,
     min: 0,
@@ -1186,7 +1267,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_MAX_RED_IR',
     label: 'PPG MA Max Red/IR',
-    desc: 'Max current for Red/IR (mA)',
+    desc:
+      'Max current for Red/IR (mA). On a Pulse+ with PPG Run by Firmware: the AGC ceiling ' +
+      'for IR and red, clamped to 127.5 mA',
     kind: 'u8',
     index: OP_IDX.PPG_MA_MAX_RED_IR,
     min: 0,
@@ -1195,7 +1278,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_MAX_GREEN_BLUE',
     label: 'PPG MA Max Green/Blue',
-    desc: 'Max current for Green/Blue (mA)',
+    desc:
+      'Max current for Green/Blue (mA). On a Pulse+ with PPG Run by Firmware: the AGC ' +
+      'ceiling for green, clamped to 127.5 mA',
     kind: 'u8',
     index: OP_IDX.PPG_MA_MAX_GREEN_BLUE,
     min: 0,
@@ -1204,7 +1289,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_AGC_TARGET_PERCENT_OF_RANGE',
     label: 'PPG AGC Target %',
-    desc: 'AGC target percent of range',
+    desc:
+      'AGC target percent of range. On a Pulse+ with PPG Run by Firmware: the AGC target as ' +
+      "a % of the ADC's positive range, 10-90",
     kind: 'u8',
     index: OP_IDX.PPG_AGC_TARGET_PERCENT_OF_RANGE,
     min: 0,
@@ -1222,7 +1309,9 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PPG_MA_LED_PILOT',
     label: 'PPG MA LED Pilot',
-    desc: 'Pilot/proximity LED current',
+    desc:
+      'Pilot/proximity LED current (mA). On a Pulse+ with PPG Run by Firmware: the IR ' +
+      'current while off skin',
     kind: 'u8',
     index: OP_IDX.PPG_MA_LED_PILOT,
     min: 0,
@@ -1267,7 +1356,10 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'PROX_AGC_MODE',
     label: 'Proximity/AGC Mode',
-    desc: '0 Disabled, 1 Driver approach, 2 Hybrid',
+    desc:
+      '0 Disabled, 1 Driver approach, 2 Hybrid. On a Pulse+ with PPG Run by Firmware, ' +
+      'bits 1..0: 0 fixed current; 1 AGC, with green and red off in software while off skin ' +
+      "(frames continue); 2 or 3 AGC with the chip's own LED-off (no frames off skin)",
     kind: 'u8',
     index: OP_IDX.PROX_AGC_MODE,
     options: [
@@ -1286,10 +1378,11 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   // editable field here.
   // AMBIENT_LIGHT_EN / SKIN_TEMP_EN / ALGO_HUB_EN are sensor enables and are
   // rendered as checkboxes (see VERISENSE_SENSOR_ENABLE_FIELDS), not here.
-  // GEN_CFG_3 bit 6 is reserved (was PPG_VIA_HUB): the MAX86176 is hardwired to
-  // the hub, so raw PPG always arrives under the PPG sensor id (4) when a PPG
-  // channel is enabled, and the algorithm output under id 8 when ALGO_HUB_EN is
-  // set - no routing bit is needed.
+  // GEN_CFG_3 bit 6 was PPG_VIA_HUB: the MAX86176 is hardwired to the hub, so
+  // raw PPG always arrives under the PPG sensor id (4) when a PPG channel is
+  // enabled, and the algorithm output under id 8 when ALGO_HUB_EN is set - no
+  // routing bit is needed. From 2.02.000 the bit is PPG_BOTH_PDS (DEV-1629),
+  // above.
   {
     key: 'LIGHT_GAIN_INDEX',
     label: 'Light Gain',
@@ -1906,7 +1999,15 @@ export const VERISENSE_OPERATIONAL_FIELD_GROUPS: readonly VerisenseOperationalFi
       id: 'lsm6dsv',
       title: 'Accel / Gyro / Mag',
       openByDefault: false,
-      keys: ['LSM6DSV_ODR_XL', 'LSM6DSV_FS_XL', 'LSM6DSV_ODR_G', 'LSM6DSV_FS_G', 'LIS2MDL_ODR'],
+      keys: [
+        'LSM6DSV_ODR_XL',
+        'LSM6DSV_OP_MODE_XL',
+        'LSM6DSV_FS_XL',
+        'LSM6DSV_ODR_G',
+        'LSM6DSV_OP_MODE_G',
+        'LSM6DSV_FS_G',
+        'LIS2MDL_ODR',
+      ],
     },
     {
       id: 'recording_window',
@@ -2036,6 +2137,10 @@ export const VERISENSE_OPERATIONAL_FIELD_GROUPS: readonly VerisenseOperationalFi
       title: 'Algorithm Hub',
       openByDefault: false,
       keys: [
+        // The alternative to the hub's algorithm on the same hardware (DEV-1624).
+        'PPG_FW_CONTROL',
+        // Both photodiodes per PPG colour, either way (DEV-1629).
+        'PPG_BOTH_PDS',
         'ALGO_OP_MODE',
         'ALGO_REPORT_MODE',
         'ALGO_REPORT_PERIOD',
@@ -2460,6 +2565,10 @@ function opFieldValue(op: Uint8Array, key: string): number {
  * streaming nothing from its algorithm hub, or no PPG. Returns an empty list
  * when there is nothing to say, and for a board known to have no hub.
  *
+ * A config the firmware runs the PPG for (`PPG_FW_CONTROL`, DEV-1624;
+ * {@link verisensePpgFwControlActive}) does not need the hub's algorithm, so it
+ * never gets `ppg-without-algorithm-hub`.
+ *
  * Nothing is changed: a host shows the messages (before a write, say) and the
  * user decides. Editors can avoid the last two altogether by seeding the
  * defaults in {@link VERISENSE_SENSOR_RATE_DEFAULT_GROUPS} when the hub is
@@ -2490,7 +2599,15 @@ export function checkVerisenseAlgorithmHubConfig(
   const fixedFirmware =
     !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
 
-  if (ppgOn && !hubOn && verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware, fixedFrom)) {
+  // With PPG_FW_CONTROL in force (DEV-1624) the firmware runs the PPG itself
+  // and the hub's algorithm is not needed.
+  const fwPpgControl = verisensePpgFwControlActive(op, ctx.firmware, ctx.hardware);
+  if (
+    ppgOn &&
+    !hubOn &&
+    !fwPpgControl &&
+    verisensePpgNeedsAlgorithmHub(ctx.hardware, ctx.firmware, fixedFrom)
+  ) {
     issues.push({
       code: 'ppg-without-algorithm-hub',
       message:
@@ -2514,6 +2631,187 @@ export function checkVerisenseAlgorithmHubConfig(
       message:
         'Algorithm Hub is on with AEC off, so the PPG front end saturates and the PPG reads ' +
         'full scale. Enable Algo Auto Exposure Control (AEC).',
+    });
+  }
+  return issues;
+}
+
+/**
+ * The first firmware that honours the LSM6DSV operating-mode fields
+ * (`LSM6DSV_OP_MODE_XL`, `LSM6DSV_OP_MODE_G`) and runs a rate the selected mode
+ * lacks at one it has (DEV-1638). `null` while no release carries it: until
+ * then every firmware runs both sensors in high-performance mode, and passes
+ * accel or gyro code 1 to the chip unchanged.
+ */
+export const VERISENSE_LSM6DSV_OP_MODES_MIN_FW: VerisenseFirmwareVersion | null = null;
+
+/** `LSM6DSV_OP_MODE_XL` codes (operational-config byte 18 bits 7..6). */
+export const VERISENSE_LSM6DSV_OP_MODE_XL = Object.freeze({
+  HIGH_PERFORMANCE: 0,
+  /** 2 samples averaged. */
+  LOW_POWER_1: 1,
+  /** 4 samples averaged. */
+  LOW_POWER_2: 2,
+  /** 8 samples averaged. */
+  LOW_POWER_3: 3,
+} as const);
+
+/** `LSM6DSV_OP_MODE_G` codes (operational-config byte 20 bit 2). */
+export const VERISENSE_LSM6DSV_OP_MODE_G = Object.freeze({
+  HIGH_PERFORMANCE: 0,
+  LOW_POWER: 1,
+} as const);
+
+const LSM6DSV_ODR_OFF = 0;
+const LSM6DSV_ODR_1HZ875 = 1;
+const LSM6DSV_ODR_7HZ5 = 2;
+const LSM6DSV_ODR_15HZ = 3;
+const LSM6DSV_ODR_240HZ = 7;
+
+/**
+ * The accel rate code the firmware runs in the given mode: the code itself
+ * when the mode has that rate, otherwise the mode is kept and the rate fixed
+ * (DEV-1638, after the LSM6DSV datasheet DS13476 Table 51). High-performance
+ * has no 1.875 Hz, which runs at 7.5 Hz. Low-power has no 7.5 Hz, which runs
+ * at 15 Hz, and nothing above 240 Hz, which runs at 240 Hz. Off stays off.
+ */
+export function verisenseLsm6dsvAccelOdrForOpMode(odrCode: number, opMode: number): number {
+  if (odrCode === LSM6DSV_ODR_OFF) return odrCode;
+  if (opMode === VERISENSE_LSM6DSV_OP_MODE_XL.HIGH_PERFORMANCE) {
+    return odrCode === LSM6DSV_ODR_1HZ875 ? LSM6DSV_ODR_7HZ5 : odrCode;
+  }
+  if (odrCode === LSM6DSV_ODR_7HZ5) return LSM6DSV_ODR_15HZ;
+  if (odrCode > LSM6DSV_ODR_240HZ) return LSM6DSV_ODR_240HZ;
+  return odrCode;
+}
+
+/**
+ * The gyro rate code the firmware runs in the given mode, by the same rule
+ * (datasheet Table 54): code 1 is reserved and runs at 7.5 Hz in either mode,
+ * and low-power has nothing above 240 Hz.
+ */
+export function verisenseLsm6dsvGyroOdrForOpMode(odrCode: number, opMode: number): number {
+  if (odrCode === LSM6DSV_ODR_1HZ875) return LSM6DSV_ODR_7HZ5;
+  if (opMode !== VERISENSE_LSM6DSV_OP_MODE_G.HIGH_PERFORMANCE && odrCode > LSM6DSV_ODR_240HZ) {
+    return LSM6DSV_ODR_240HZ;
+  }
+  return odrCode;
+}
+
+export type VerisenseLsm6dsvConfigIssueCode =
+  /** The accel rate isn't one its mode has; the firmware will run another. */
+  | 'lsm6dsv-accel-rate-not-in-mode'
+  /** The gyro rate isn't one its mode has; the firmware will run another. */
+  | 'lsm6dsv-gyro-rate-not-in-mode'
+  /** A low-power mode is set, and this firmware ignores it. */
+  | 'lsm6dsv-op-mode-not-supported'
+  /** Accel or gyro code 1, which this firmware passes to the chip unchanged:
+   * undefined for the accel in high-performance mode, reserved for the gyro. */
+  | 'lsm6dsv-rate-undefined-on-firmware';
+
+export interface VerisenseLsm6dsvConfigIssue {
+  readonly code: VerisenseLsm6dsvConfigIssueCode;
+  readonly message: string;
+}
+
+const LSM6DSV_ODR_LABEL_HZ = [
+  'Off',
+  '1.875 Hz',
+  '7.5 Hz',
+  '15 Hz',
+  '30 Hz',
+  '60 Hz',
+  '120 Hz',
+  '240 Hz',
+  '480 Hz',
+  '960 Hz',
+  '1920 Hz',
+  '3840 Hz',
+  '7680 Hz',
+];
+
+function lsm6dsvOdrLabel(code: number): string {
+  return LSM6DSV_ODR_LABEL_HZ[code] ?? `code ${code}`;
+}
+
+/**
+ * LSM6DSV rate and mode settings that won't run as written (DEV-1638). Returns
+ * an empty list when there is nothing to say, when neither accel nor gyro is
+ * on, and for a board known to have no LSM6DSV.
+ *
+ * Nothing is changed: a host shows the messages, before a write say, and the
+ * user decides. The firmware applies {@link verisenseLsm6dsvAccelOdrForOpMode}
+ * and {@link verisenseLsm6dsvGyroOdrForOpMode} itself, from
+ * {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}.
+ */
+export function checkVerisenseLsm6dsvConfig(
+  op: Uint8Array | null | undefined,
+  ctx: {
+    hardware?: VerisenseHardwareRevisionSource | null;
+    firmware?: Partial<VerisenseFirmwareVersion> | null;
+    /** Defaults to {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}. */
+    fixedFrom?: VerisenseFirmwareVersion | null;
+  } = {},
+): VerisenseLsm6dsvConfigIssue[] {
+  const issues: VerisenseLsm6dsvConfigIssue[] = [];
+  if (!op || op.length <= OP_IDX.LSM6DSV_CFG_2) return issues;
+
+  const hw = getVerisenseHardwareRevision(ctx.hardware);
+  if (hw && !isVerisenseSecondGenerationHardware(hw.major, hw.minor)) return issues;
+
+  const accelOn = opBit(op, 'ACCEL_2_EN');
+  const gyroOn = opBit(op, 'GYRO_EN');
+  if (!accelOn && !gyroOn) return issues;
+
+  const fixedFrom = ctx.fixedFrom === undefined ? VERISENSE_LSM6DSV_OP_MODES_MIN_FW : ctx.fixedFrom;
+  const supported =
+    !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
+
+  const odrXl = opFieldValue(op, 'LSM6DSV_ODR_XL');
+  const modeXl = opFieldValue(op, 'LSM6DSV_OP_MODE_XL');
+  const odrG = opFieldValue(op, 'LSM6DSV_ODR_G');
+  const modeG = opFieldValue(op, 'LSM6DSV_OP_MODE_G');
+
+  if (supported) {
+    const runXl = verisenseLsm6dsvAccelOdrForOpMode(odrXl, modeXl);
+    if (accelOn && runXl !== odrXl) {
+      issues.push({
+        code: 'lsm6dsv-accel-rate-not-in-mode',
+        message:
+          `Accel ${lsm6dsvOdrLabel(odrXl)} isn't available in the selected Accel Mode, so the ` +
+          `sensor will run the accel at ${lsm6dsvOdrLabel(runXl)}. 1.875 Hz needs a low-power ` +
+          'mode; 7.5 Hz and above 240 Hz need high-performance.',
+      });
+    }
+    const runG = verisenseLsm6dsvGyroOdrForOpMode(odrG, modeG);
+    if (gyroOn && runG !== odrG) {
+      issues.push({
+        code: 'lsm6dsv-gyro-rate-not-in-mode',
+        message:
+          odrG === LSM6DSV_ODR_1HZ875
+            ? 'The gyro has no 1.875 Hz rate, so the sensor will run the gyro at 7.5 Hz.'
+            : `Gyro ${lsm6dsvOdrLabel(odrG)} isn't available in low-power mode, so the sensor ` +
+              `will run the gyro at ${lsm6dsvOdrLabel(runG)}.`,
+      });
+    }
+    return issues;
+  }
+
+  if ((accelOn && modeXl !== 0) || (gyroOn && modeG !== 0)) {
+    issues.push({
+      code: 'lsm6dsv-op-mode-not-supported',
+      message:
+        'This firmware ignores the LSM6DSV Accel/Gyro Mode and runs both in high-performance ' +
+        'mode. Update the firmware to use a low-power mode.',
+    });
+  }
+  if ((accelOn && odrXl === LSM6DSV_ODR_1HZ875) || (gyroOn && odrG === LSM6DSV_ODR_1HZ875)) {
+    issues.push({
+      code: 'lsm6dsv-rate-undefined-on-firmware',
+      message:
+        'This firmware runs the LSM6DSV in high-performance mode, which has no 1.875 Hz rate ' +
+        '(the gyro has none at all), so the rate the sensor records at is undefined. Choose ' +
+        '7.5 Hz or faster.',
     });
   }
   return issues;
