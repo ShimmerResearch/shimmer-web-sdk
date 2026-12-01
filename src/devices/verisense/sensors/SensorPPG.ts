@@ -8,6 +8,7 @@ import {
   VERISENSE_PPG_SR_HZ,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
+  verisenseHubPpgBothPds,
   verisenseHubPpgFwControl,
   verisenseHubPpgRateHz,
   type VerisenseHubPpgChannel,
@@ -45,6 +46,15 @@ export interface PPGSample {
    * {@link leds}. Set on every hub sample.
    */
   ledCounts?: VerisenseHubPpgLedCounts;
+  /**
+   * 2nd-generation hub PPG with `PPG_BOTH_PDS` (DEV-1629, firmware 2.2.0 or
+   * later): each enabled channel's second photodiode, by name, as signed
+   * 24-bit values: green on PD3, IR and red on PD1
+   * ({@link VERISENSE_HUB_PPG_PHOTODIODES}). {@link ledCounts} keeps the first,
+   * the one gain control regulates. The second is not regulated and can read
+   * full scale. Absent without the bit.
+   */
+  secondPdCounts?: VerisenseHubPpgLedCounts;
 }
 
 type PPGChannel = 'RED' | 'IR' | 'GREEN' | 'BLUE';
@@ -161,6 +171,16 @@ export class SensorPPG extends SensorBase {
     return this.hubMode && verisenseHubPpgFwControl(this.opConfig, this.firmwareVersion);
   }
 
+  /**
+   * True in hub mode when each sample carries both photodiodes of each enabled
+   * channel under the applied config on the reported firmware (DEV-1629,
+   * `PPG_BOTH_PDS`): the second ones arrive in {@link PPGSample.secondPdCounts}.
+   * Unknown firmware gives false.
+   */
+  get bothPhotodiodes(): boolean {
+    return this.hubMode && verisenseHubPpgBothPds(this.opConfig, this.firmwareVersion);
+  }
+
   setAdcResolutionIndex(i: number): void {
     if (i >= 0 && i <= 3) this.adcResolutionIndex = i;
   }
@@ -182,6 +202,10 @@ export class SensorPPG extends SensorBase {
    * from the length, decoded as unsigned words exactly as they always were,
    * with a warning (see {@link onLegacyHubColumns}).
    *
+   * With `PPG_BOTH_PDS` on 2.2.0 or later ({@link bothPhotodiodes}, DEV-1629)
+   * each enabled channel carries two values, its first photodiode then its
+   * second, so a sample is 6 bytes per channel.
+   *
    * A block the configuration cannot account for is counted in
    * {@link hubBlockErrors}: one with no channel enabled yields no samples, and
    * one whose count does not match its length yields the whole samples it
@@ -194,7 +218,14 @@ export class SensorPPG extends SensorBase {
     const channels = this.hubChannels;
 
     if (!supportsVerisenseHubPpgChannels(this.firmwareVersion)) {
-      const out = this.decodeHubSamples(bytes, 0, Math.floor(bytes.length / 9), channels, u24le);
+      const out = this.decodeHubSamples(
+        bytes,
+        0,
+        Math.floor(bytes.length / 9),
+        channels,
+        false,
+        u24le,
+      );
       if (out.length && !this.legacyHubColumnsSeen) {
         this.legacyHubColumnsSeen = true;
         this.onLegacyHubColumns?.(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING);
@@ -216,17 +247,18 @@ export class SensorPPG extends SensorBase {
       return [];
     }
 
-    const bytesPerSample = channels.length * 3;
+    const both = this.bothPhotodiodes;
+    const bytesPerSample = channels.length * 3 * (both ? 2 : 1);
     const count = bytes[0];
     const expected = 1 + count * bytesPerSample;
     if (expected !== bytes.length) {
       this.hubBlockError(
         `hub PPG block of ${bytes.length} bytes, expected ${expected} for ` +
-          `${count} samples of ${channels.join('+')}`,
+          `${count} samples of ${channels.join('+')}${both ? ', both photodiodes' : ''}`,
       );
     }
     const whole = Math.floor((bytes.length - 1) / bytesPerSample);
-    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels, i24le);
+    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels, both, i24le);
   }
 
   private decodeHubSamples(
@@ -234,17 +266,23 @@ export class SensorPPG extends SensorBase {
     start: number,
     n: number,
     channels: readonly VerisenseHubPpgChannel[],
+    both: boolean,
     read: (bytes: Uint8Array, off: number) => number,
   ): PPGSample[] {
-    const bytesPerSample = channels.length * 3;
+    const perChannel = both ? 2 : 1;
+    const bytesPerSample = channels.length * 3 * perChannel;
     const out: PPGSample[] = [];
     for (let i = 0; i < n; i++) {
       const base = start + i * bytesPerSample;
       const ledCounts: VerisenseHubPpgLedCounts = {};
+      const secondPdCounts: VerisenseHubPpgLedCounts = {};
       channels.forEach((ch, k) => {
-        ledCounts[ch] = read(bytes, base + 3 * k);
+        const off = base + 3 * perChannel * k;
+        ledCounts[ch] = read(bytes, off);
+        if (both) secondPdCounts[ch] = read(bytes, off + 3);
       });
       const sample: PPGSample = { ledCounts };
+      if (both) sample.secondPdCounts = secondPdCounts;
       const { GREEN, IR, RED } = ledCounts;
       if (GREEN !== undefined && IR !== undefined && RED !== undefined) {
         sample.leds = [GREEN, IR, RED];
