@@ -178,6 +178,8 @@ import {
   SD_STATUS,
   SD_LIST_MAX_ENTRIES,
   SD_BLOCK_PAYLOAD_DEFAULT,
+  SD_ABORT_WAIT_MS,
+  SD_XFER,
   SdTransferError,
   sdStatusToString,
   buildListDirCmd,
@@ -7124,6 +7126,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
   private _sdExpect: SdExpectation | null = null;
   /** Fails the SD read window in flight, if there is one: see _resetLinkProtocolState. */
   private _sdWindowFail: ((err: Error) => void) | null = null;
+  /** Aborts the SD read window in flight, if there is one: see sdAbortTransfer. */
+  private _sdWindowAbort: (() => Promise<void>) | null = null;
   private _sdFrameListener: ((frame: SdDataFrame | SdStatusFrame) => void) | null = null;
   private _sdCrcErrorListener: (() => void) | null = null;
   private _sdKnownSession: number | null = null;
@@ -7323,10 +7327,19 @@ export class Shimmer3RClient extends BaseShimmerClient {
   /** Ask the firmware to abandon the in-flight read window, if any.
    * Deliberately NOT gated on {@link supportsSdTransfer}: it runs in cleanup
    * paths (abort signals, disconnects) where an extra version probe could
-   * fail, and old firmware just ignores the unknown opcode. */
+   * fail, and old firmware just ignores the unknown opcode.
+   *
+   * With a window in flight this is that window's abort (see
+   * {@link sdReadFileWindow}): it sends SD_TRANSFER_ABORT once, however often
+   * it is called, and resolves when the window has ended. Otherwise it sends
+   * the abort and waits for its ACK. */
   async sdAbortTransfer(): Promise<void> {
     if (!this._transport) return;
-    await this._writeExpectingAck(buildAbortCmd(), 2000);
+    if (this._sdWindowAbort) {
+      await this._sdWindowAbort();
+      return;
+    }
+    await this._writeExpectingAck(buildAbortCmd(), SD_ABORT_WAIT_MS);
   }
 
   /**
@@ -7335,6 +7348,29 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * with the closing status frame. Rejects on stall, CRC failure or sequence
    * gap — the caller re-requests from its last good offset (the firmware is
    * stateless, so a fresh window is always a valid resume).
+   *
+   * **The window keeps the link until the device has finished with it**
+   * (DEV-1630, as shimmer-host-core does since DEV-1605). The firmware ACKs
+   * SD_FILE_READ and SD_TRANSFER_ABORT on its command path and sends the
+   * window's frames from its transfer task, so an ACK can come after the
+   * window's closing frame. An abort's usually does: when the device has
+   * already sent the whole window, up to 37 KB on BLE, it ACKs the abort only
+   * after that frame. An ACK left over like that would be taken by the next
+   * command as its own, because `_expectingAck` is a count, not a queue. So
+   * the window settles only once its closing frame has come and no ACK is
+   * outstanding, or {@link SD_ABORT_WAIT_MS} after its last command, whichever
+   * is first.
+   *
+   * **On an abort** (`signal`, or {@link sdAbortTransfer} while the window is
+   * in flight) SD_TRANSFER_ABORT is sent once. Blocks the device had already
+   * sent are still delivered while they come in order and verified. A bad
+   * frame or a gap is not an error, and nothing is asked for again: the
+   * device has stopped. Then:
+   * - with `signal`, it rejects with an `AbortError`;
+   * - through {@link sdAbortTransfer}, it resolves with
+   *   {@link SD_XFER.HOST_ABORT} and the offset after the last block
+   *   delivered. If the device had finished the window first and every
+   *   block of it was delivered, it resolves with that window's own status.
    */
   async sdReadFileWindow(
     path: string,
@@ -7371,13 +7407,42 @@ export class Shimmer3RClient extends BaseShimmerClient {
           let bytesReceived = 0;
           let stallTimer: ReturnType<typeof setTimeout> | null = null;
           let settled = false;
+          /** When this window last wrote a command (its read, then its abort). */
+          let lastCommandAt = Date.now();
+          /** The window's closing status frame, once it has come. */
+          let closing: { status: number; nextOffset: number } | null = null;
+          /** Ends the wait for an ACK still outstanding, or for an abort's end. */
+          let waitTimer: ReturnType<typeof setTimeout> | null = null;
+          let ackWatch: ((chunk: Uint8Array) => void) | null = null;
+          /** How the abort was asked for, once it has been. */
+          let aborting: 'signal' | 'call' | null = null;
+          /** The abort's own ACK wait has settled (its ACK came, or it gave up). */
+          let abortAnswered = false;
+          /** A bad frame or a gap while aborting: no later block is delivered. */
+          let deliveryStopped = false;
+          /**
+           * A frame failed its CRC while aborting. The SD lane then passes over
+           * its bytes one at a time, and a payload byte can read as the start of
+           * a message longer than anything still to come, which holds the
+           * closing frame behind it. So the window no longer waits for that
+           * frame: the abort's ACK, which the device sends after the frames it
+           * had queued, ends it.
+           */
+          let closingMayBeLost = false;
+          /** Callers of sdAbortTransfer waiting for this window to end. */
+          const abortWaiters: Array<() => void> = [];
 
           const cleanup = (): void => {
             if (stallTimer) clearTimeout(stallTimer);
+            if (waitTimer) clearTimeout(waitTimer);
+            if (ackWatch) this._offTemp(ackWatch);
+            ackWatch = null;
             this._sdFrameListener = null;
             this._sdCrcErrorListener = null;
             this._sdWindowFail = null;
+            this._sdWindowAbort = null;
             opts.signal?.removeEventListener('abort', onAbort);
+            for (const done of abortWaiters.splice(0)) done();
           };
           const fail = (err: Error): void => {
             if (settled) return;
@@ -7398,13 +7463,91 @@ export class Shimmer3RClient extends BaseShimmerClient {
               stallTimeoutMs,
             );
           };
+          /** The window's result once it has ended, after an abort. */
+          const endAborted = (): void => {
+            if (aborting === 'signal') {
+              fail(new DOMException('SD read aborted', 'AbortError'));
+              return;
+            }
+            const held = offset + bytesReceived;
+            const finished =
+              closing !== null &&
+              (closing.status === SD_XFER.EOF || closing.status === SD_XFER.WINDOW_COMPLETE) &&
+              closing.nextOffset === held;
+            succeed(finished && closing ? closing.status : SD_XFER.HOST_ABORT, held);
+          };
+          /** Ends the window if everything it waits for has come. */
+          const settleIfDone = (): void => {
+            if (settled) return;
+            if (aborting) {
+              if ((closing || closingMayBeLost) && abortAnswered && this._expectingAck === 0) {
+                endAborted();
+              }
+              return;
+            }
+            if (closing && this._expectingAck === 0) succeed(closing.status, closing.nextOffset);
+          };
+          /** Watch the ACKs, and stop waiting `SD_ABORT_WAIT_MS` after the last command. */
+          const awaitOutstanding = (): void => {
+            if (!ackWatch) {
+              ackWatch = (chunk) => {
+                if (chunk.length === 1 && chunk[0] === OPCODES.ACK_COMMAND_PROCESSED) {
+                  settleIfDone();
+                }
+              };
+              this._onTemp(ackWatch);
+            }
+            if (waitTimer) clearTimeout(waitTimer);
+            waitTimer = setTimeout(
+              () => {
+                if (aborting) endAborted();
+                else if (closing) succeed(closing.status, closing.nextOffset);
+              },
+              Math.max(0, lastCommandAt + SD_ABORT_WAIT_MS - Date.now()),
+            );
+          };
+          /** Send SD_TRANSFER_ABORT, once; resolves when the window has ended. */
+          const abort = (how: 'signal' | 'call'): Promise<void> => {
+            const ended = new Promise<void>((done) => {
+              if (settled) done();
+              else abortWaiters.push(done);
+            });
+            if (settled || aborting) return ended;
+            aborting = how;
+            if (closing) {
+              // The device has finished the window: nothing to stop, only an
+              // ACK still to wait for, as shimmer-host-core sends nothing then
+              abortAnswered = true;
+              settleIfDone();
+              return ended;
+            }
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = null;
+            lastCommandAt = Date.now();
+            awaitOutstanding();
+            this._writeExpectingAck(buildAbortCmd(), SD_ABORT_WAIT_MS, link)
+              .catch((e) => this._log('SD abort: no ACK', e))
+              .finally(() => {
+                abortAnswered = true;
+                settleIfDone();
+              });
+            return ended;
+          };
           const onAbort = (): void => {
-            void this.sdAbortTransfer().catch(() => {});
-            fail(new DOMException('SD read aborted', 'AbortError'));
+            void abort('signal');
           };
 
           this._sdWindowFail = fail;
-          this._sdCrcErrorListener = () => fail(new Error('SD data frame failed CRC check'));
+          this._sdWindowAbort = () => abort('call');
+          this._sdCrcErrorListener = () => {
+            if (aborting) {
+              deliveryStopped = true;
+              closingMayBeLost = true;
+              settleIfDone();
+              return;
+            }
+            fail(new Error('SD data frame failed CRC check'));
+          };
           this._sdFrameListener = (frame) => {
             // Adopt the first session id that is not a leftover of the
             // previous window (late data frames or a SUPERSEDED/closing status
@@ -7419,9 +7562,15 @@ export class Shimmer3RClient extends BaseShimmerClient {
               this._sdKnownSession = frame.sessionId;
             }
             if (frame.sessionId !== session) return;
-            kickStall();
+            if (closing) return;
+            if (!aborting) kickStall();
             if (frame.kind === 'data') {
+              if (deliveryStopped) return;
               if (frame.seq !== expectedSeq) {
+                if (aborting) {
+                  deliveryStopped = true;
+                  return;
+                }
                 fail(
                   new Error(`SD block sequence gap (expected ${expectedSeq}, got ${frame.seq})`),
                 );
@@ -7436,25 +7585,36 @@ export class Shimmer3RClient extends BaseShimmerClient {
               }
               bytesReceived += frame.payload.length;
             } else {
-              succeed(frame.status, frame.nextOffset);
+              if (stallTimer) clearTimeout(stallTimer);
+              stallTimer = null;
+              closing = { status: frame.status, nextOffset: frame.nextOffset };
+              settleIfDone();
+              if (!settled && !aborting) awaitOutstanding();
             }
           };
 
           if (opts.signal) {
             if (opts.signal.aborted) {
-              onAbort();
+              // Nothing sent yet, so nothing to stop
+              fail(new DOMException('SD read aborted', 'AbortError'));
               return;
             }
             opts.signal.addEventListener('abort', onAbort, { once: true });
           }
 
           kickStall();
+          lastCommandAt = Date.now();
           this._writeExpectingAck(buildReadCmd(path, offset, windowLen, blockLen), 3000)
             .then((ackRemainder) => {
               // The ACK can coalesce with the first data frame in one notification
               if (ackRemainder && ackRemainder.length) this._sdChunkHandler(ackRemainder);
+              settleIfDone();
             })
-            .catch((e) => fail(e instanceof Error ? e : new Error(String(e))));
+            .catch((e) => {
+              // Once aborting, the read's own outcome no longer decides anything
+              if (aborting) settleIfDone();
+              else fail(e instanceof Error ? e : new Error(String(e)));
+            });
         },
       );
       return await this._settledOnLink(settled, link, 'SD data');

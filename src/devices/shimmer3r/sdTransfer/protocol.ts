@@ -109,6 +109,14 @@ export const SD_BLOCK_PAYLOAD_MIN = 64;
 export const SD_BLOCK_PAYLOAD_MAX = 1024;
 export const SD_BLOCK_PAYLOAD_DEFAULT = 512;
 
+/**
+ * How long a read window waits, after its last command, for an ACK still owed
+ * to it and, once aborted, for the device to end the window: the ACK of
+ * SD_TRANSFER_ABORT can come after the window's closing frame (DEV-1630). The
+ * same wait as shimmer-host-core's `ABORT_WAIT_MS`.
+ */
+export const SD_ABORT_WAIT_MS = 2000;
+
 const DATA_FRAME_HEADER_LEN = 7;
 const FRAME_CRC_LEN = 2;
 const STATUS_FRAME_LEN = 8 + FRAME_CRC_LEN;
@@ -273,7 +281,15 @@ export function encodeSdPath(path: string): Uint8Array {
   return out;
 }
 
-/** Decode a FAT date/time pair; null when unset or invalid. */
+/**
+ * Decode a FAT date/time pair as UTC; null when unset or invalid.
+ *
+ * UTC because that is what the firmware writes (DEV-1630): it stamps each file
+ * from its RTC (log-and-stream-common `ShimSd_setFileTimestamp`), whose
+ * calendar it works out from the Unix ticks the host sets, with no time zone
+ * (`ShimRtc_ticks2Rtc`). shimmer-host-core reads them the same way
+ * (`fat_time_ms`). Before 0.5.31 they were read as the host's local time.
+ */
 export function fatDateTimeToDate(fdate: number, ftime: number): Date | null {
   if (!fdate) return null;
   const year = 1980 + ((fdate >> 9) & 0x7f);
@@ -284,7 +300,7 @@ export function fatDateTimeToDate(fdate: number, ftime: number): Date | null {
   const seconds = (ftime & 0x1f) * 2;
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
   if (hours > 23 || minutes > 59 || seconds > 59) return null;
-  return new Date(year, month - 1, day, hours, minutes, seconds);
+  return new Date(Date.UTC(year, month - 1, day, hours, minutes, seconds));
 }
 
 // ---------------------------------------------------------------------------
