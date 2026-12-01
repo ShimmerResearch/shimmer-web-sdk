@@ -239,6 +239,12 @@ placement; `timelineState.settling` is true meanwhile. The stated uncertainty
 is half the round trip; the fastest packet's own delay adds to it, always late.
 No other stream is held.
 
+A clock that was never set places nothing. When the device's status says so
+("RTC set", status byte 0 bit 2), a clock read is passed over and the stream is
+placed on the host's clock (`host`), as it is with no read at all.
+`getRtcTime` reads the status once per link to find out, and every status the
+device reports after that keeps it current.
+
 The same unwrap also has to tell a pair of packets delivered out of order from
 a genuine roll-over, and the two look identical in the counter alone — a step
 backwards. What separates them is size, so the timeline is told the sampling

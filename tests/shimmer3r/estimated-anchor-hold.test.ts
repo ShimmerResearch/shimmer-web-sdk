@@ -65,7 +65,7 @@ async function settled<T>(p: Promise<T>, ms = 5000): Promise<T> {
   return watched;
 }
 
-async function shimmer3StreamingAfterClockRead() {
+async function shimmer3StreamingAfterClockRead(clockSet = true) {
   // A framed (BLE) link: one notification per packet, delivered when sent.
   const t = new LoopbackTransport({});
   t.setOnWrite((bytes, tr) => {
@@ -77,6 +77,9 @@ async function shimmer3StreamingAfterClockRead() {
     if (version) reply(version);
     else if (op === OPCODES.INQUIRY_COMMAND) reply([ACK, ...INQUIRY_BODY]);
     else if (op === OPCODES.GET_RWC_COMMAND) reply([ACK, ...RWC]);
+    // One status byte on a Shimmer3: docked, and RTC set (0x04) unless not
+    else if (op === OPCODES.GET_STATUS_COMMAND)
+      reply([ACK, INSTREAM, STATUS, 0x01 | (clockSet ? 0x04 : 0)]);
     else reply([ACK]);
   });
   const client = new Shimmer3RClient({ debug: false });
@@ -90,7 +93,7 @@ async function shimmer3StreamingAfterClockRead() {
   vi.setSystemTime(1_000_000);
   await settled(client.getRtcTime());
   await settled(client.startStreaming());
-  expect(client.timelineState.source).toBe('rwc-estimated');
+  expect(client.timelineState.source).toBe(clockSet ? 'rwc-estimated' : 'host');
 
   const events: string[] = [];
   client.onStreamFrame = (oc) => events.push(`frame ${oc.get('LN_ACCEL_X', 'raw')?.value}`);
@@ -141,6 +144,30 @@ describe('Shimmer3RClient on a Shimmer3: held frames and replies in the stream',
     expect(s.client.timelineState.settling).toBe(false);
     const offsets = s.unix.map((u, i) => u - s.device[i]);
     for (const o of offsets) expect(o).toBeCloseTo(offsets[0], 3);
+  });
+
+  it('places a never-set clock’s stream on the host, from the status the clock read asks for', async () => {
+    const s = await shimmer3StreamingAfterClockRead(false);
+    [60, 60, 45].forEach((delay, n) => s.arrive(n, delay));
+    // Given out as they are decoded: nothing to settle.
+    expect(s.events).toEqual(['frame 0', 'frame 1']);
+    expect(s.client.timelineState.settling).toBe(false);
+  });
+
+  it('takes a status pushed mid-link as a status read', async () => {
+    // A clock set, then a push without the RTC bit (STREAMING_DOCKED has none)
+    const s = await shimmer3StreamingAfterClockRead(true);
+    expect(
+      (s.client as unknown as { _timeline: { clockSet: boolean | null } })._timeline.clockSet,
+    ).toBe(true);
+    // Between two packets, where the parser knows a packet ends
+    [10, 10, 10].forEach((delay, n) => s.arrive(n, delay));
+    s.push();
+    s.arrive(3, 10);
+    expect(s.events).toContain('status');
+    expect(
+      (s.client as unknown as { _timeline: { clockSet: boolean | null } })._timeline.clockSet,
+    ).toBe(false);
   });
 
   it('holds nothing for a Shimmer3R, whose anchor is exact', async () => {
