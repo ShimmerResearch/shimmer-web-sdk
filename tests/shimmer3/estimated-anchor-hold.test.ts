@@ -75,8 +75,9 @@ async function settled<T>(p: Promise<T>, ms = 5000): Promise<T> {
 /**
  * A client streaming from a Shimmer3 whose clock it has read, and a log of
  * what it gave out. `arrive(n, delay)` delivers packet n `delay` ms after it
- * was sampled; the client decodes a packet once the one behind it is in, so
- * packet n is stamped when packet n + 1 arrives.
+ * was sampled. The client decodes a packet once the one behind it is in, so
+ * packet n is decoded when packet n + 1 arrives - but the estimated anchor
+ * judges it by its own arrival.
  */
 async function streamingAfterClockRead(opts: { readClock?: boolean } = {}) {
   const t = new LoopbackTransport({ capabilities: { framed: false }, deviceName: 'Shimmer3-TEST' });
@@ -118,13 +119,13 @@ async function streamingAfterClockRead(opts: { readClock?: boolean } = {}) {
   const offset = (oc: ObjectCluster): number =>
     oc.get(UNIX_TIMESTAMP_NAME, 'cal')!.value - oc.get('TIMESTAMP', 'cal')!.value;
   /**
-   * How far packets 0..last placed the stream later than packet 0 did, at
-   * best: each packet n is stamped when n + 1 arrives, less its own counter.
-   * Fake time moves in whole milliseconds, so the recorded arrivals are used
-   * rather than the delays asked for.
+   * How much earlier the best of packets 0..last places the stream than packet
+   * 0 does: each by its own arrival, less its own counter. Fake time moves in
+   * whole milliseconds, so the recorded arrivals are used rather than the
+   * delays asked for.
    */
   const expectedShift = (last: number): number => {
-    const key = (n: number): number => arrivals[n + 1] - n * PERIOD_MS;
+    const key = (n: number): number => arrivals[n] - n * PERIOD_MS;
     let best = key(0);
     for (let n = 1; n <= last; n++) best = Math.min(best, key(n));
     return best - key(0);
@@ -143,37 +144,41 @@ afterEach(() => {
 describe('Shimmer3Client: a stream placed by its fastest packet', () => {
   it('holds the first half-second, then gives it out together, moved and in order', async () => {
     const s = await streamingAfterClockRead();
-    for (let n = 0; n <= 29; n++) s.arrive(n, delay(n));
-    // Frames 0-28 are decoded, and none of them is given out yet.
+    for (let n = 0; n <= 28; n++) s.arrive(n, delay(n));
+    // Frames 0-27 are decoded, inside half a second of packet 0's arrival, and
+    // none of them is given out yet.
     expect(s.frames).toEqual([]);
     expect(s.client.timelineState.settling).toBe(true);
     expect(s.client.timelineState.anchorUnixMs).toBeNull();
 
-    // Packet 30 lets packet 29 decode, past the window: the stream is placed.
-    s.arrive(30, delay(30));
+    /* Packet 29 comes after the window's end, half a second from packet 0's
+       arrival. The window falls due on its way, and the stream is placed by
+       the packets decoded by then; packet 28, decoded as 29 lands, follows
+       them at once. */
+    s.arrive(29, delay(29));
     expect(s.client.timelineState.settling).toBe(false);
     expect(s.frames.map((oc) => oc.get('GYRO_Y', 'raw')!.value)).toEqual(
-      Array.from({ length: 30 }, (_, n) => n),
+      Array.from({ length: 29 }, (_, n) => n),
     );
     // Spaced exactly as the device spaced them, held or not.
     const placed = s.offset(s.frames[0]);
     for (const oc of s.frames) expect(s.offset(oc)).toBeCloseTo(placed, 3);
 
-    /* Placed by a packet stamped when the one behind it came 10 ms after it
-       was sampled, not by packet 0, stamped when packet 1 came 60 ms after:
-       about 50 ms earlier than the first packet would have put it. The first
-       packet's placement is the clock read's skew plus its stamp time. */
+    /* Placed by a packet that came 10 ms after it was sampled, not by packet
+       0, which came 60 ms after: about 50 ms earlier than the first packet
+       would have put it. The first packet's placement is the clock read's skew
+       plus its arrival - not the moment it was decoded, when packet 1 came. */
     const { skewMs } = s.client.timelineState;
-    const firstPacketPlacement = skewMs! + s.arrivals[1];
+    const firstPacketPlacement = skewMs! + s.arrivals[0];
     const unix0 = s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value;
-    const shift = s.expectedShift(29);
-    expect(shift).toBeCloseTo(-50, 0);
+    const shift = s.expectedShift(27);
+    expect(Math.abs(shift - -50)).toBeLessThan(2);
     expect(unix0).toBeCloseTo(firstPacketPlacement + shift, 3);
 
     // Placed, a frame goes out as soon as it is decoded, on the same placement.
-    s.arrive(31, 80);
-    expect(s.frames).toHaveLength(31);
-    expect(s.offset(s.frames[30])).toBeCloseTo(placed, 3);
+    s.arrive(30, 80);
+    expect(s.frames).toHaveLength(30);
+    expect(s.offset(s.frames[29])).toBeCloseTo(placed, 3);
   });
 
   it('gives the held frames out when the window falls due with no packet to close it', async () => {
@@ -182,11 +187,11 @@ describe('Shimmer3Client: a stream placed by its fastest packet', () => {
     expect(s.frames).toEqual([]);
     vi.advanceTimersByTime(ESTIMATE_WINDOW_MS + 50);
     expect(s.frames).toHaveLength(5);
-    // The fastest so far: packet 4, stamped by packet 5's 10 ms.
+    // The fastest decoded so far: packet 4, 15 ms (packet 5 waits for packet 6).
     const unix0 = s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value;
     const shift = s.expectedShift(4);
-    expect(shift).toBeCloseTo(-50, 0);
-    expect(unix0).toBeCloseTo(s.client.timelineState.skewMs! + s.arrivals[1] + shift, 3);
+    expect(Math.abs(shift - -45)).toBeLessThan(2);
+    expect(unix0).toBeCloseTo(s.client.timelineState.skewMs! + s.arrivals[0] + shift, 3);
     s.arrive(6, delay(6));
     expect(s.frames).toHaveLength(6);
     expect(s.offset(s.frames[5])).toBeCloseTo(s.offset(s.frames[0]), 3);
@@ -236,5 +241,8 @@ describe('Shimmer3Client: a stream placed by its fastest packet', () => {
     expect(s.frames).toHaveLength(1);
     expect(s.client.timelineState.source).toBe('host');
     expect(s.client.timelineState.settling).toBe(false);
+    /* Unchanged by DEV-1646: the host anchor still takes the moment the first
+       packet was decoded, which is when packet 1 arrived, not packet 0. */
+    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[1]);
   });
 });

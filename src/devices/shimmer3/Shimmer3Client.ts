@@ -22,6 +22,7 @@ import {
 import { CHANNEL_UNITS } from '../../core/units.js';
 import { StreamTimeline, TICKS_PER_MS, type TimelineState } from '../../core/StreamTimeline.js';
 import { SettlingHold } from '../../core/SettlingHold.js';
+import { ArrivalLog } from '../../core/ArrivalLog.js';
 import { UNIX_TIMESTAMP_NAME } from '../calibration/streamChannels.js';
 import {
   msToRtcBytesLE,
@@ -341,6 +342,9 @@ export class Shimmer3Client extends BaseShimmerClient {
    * fastest packet's placement (DEV-1646). Every other frame goes straight
    * through. See {@link SettlingHold}.
    */
+  /** When each byte in {@link _rxBuf} arrived, so a packet is timed by its arrival. */
+  private readonly _rxArrivals = new ArrivalLog();
+
   private _streamHold = new SettlingHold<ObjectCluster>(
     this._timeline,
     (oc, shiftMs) => this._giveStreamFrame(oc, shiftMs),
@@ -709,6 +713,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     if (!chunk || chunk.length === 0) return;
     this._log('Notify len=', chunk.length, 'data=', chunk);
     this._rxSeq += 1; // for quiescence detection
+    this._rxArrivals.append(chunk.length, Date.now(), this._rxBuf.length);
     this._rxBuf = concatU8(this._rxBuf, chunk);
 
     // While a residual-drain is in progress the drain loop owns the buffer:
@@ -2116,7 +2121,13 @@ export class Shimmer3Client extends BaseShimmerClient {
           oc.add('TIMESTAMP', ts, CHANNEL_UNITS.TICKS, 'raw');
           /* Unwrap the counter — every 2 s on older firmware, every 512 s on
              newer — and place it on a wall clock when anchored. */
-          const stamped = this._timeline.stamp(ts, Date.now());
+          /* Decoded now, but it arrived with the read that carried its last
+             byte, up to a sample period ago: a packet is decoded only once
+             the next one's preamble is in. A Shimmer3's estimated anchor
+             judges delay by the arrival (DEV-1646). */
+          const now = Date.now();
+          const arrival = this._rxArrivals.at(buf.length, frameBytes - 1) ?? now;
+          const stamped = this._timeline.stamp(ts, now, arrival);
           oc.timestampValid = !stamped.invalid;
           oc.add('TIMESTAMP', stamped.deviceMs, CHANNEL_UNITS.MILLISECONDS, 'cal');
           if (stamped.unixMs !== null) {

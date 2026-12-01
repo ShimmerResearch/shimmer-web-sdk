@@ -593,8 +593,9 @@ export class StreamTimeline {
 
   /**
    * The host time the settling window closes at, or `null` when the timeline
-   * is not settling. A host that holds samples sets a timer for it, so that a
-   * slow stream, or one that stops arriving, is not held past it.
+   * is not settling: {@link ESTIMATE_WINDOW_MS} after the first packet's
+   * arrival. A host that holds samples sets a timer for it, so that a slow
+   * stream, or one that stops arriving, is not held past it.
    */
   get settleDeadlineHostMs(): number | null {
     return this._settling?.untilHostMs ?? null;
@@ -621,14 +622,21 @@ export class StreamTimeline {
    * clock.
    *
    * @param raw    The counter value from the packet, wraps included.
-   * @param hostMs The host clock when the packet arrived. Used only to recover
-   *   wraps that went by unseen — see below — never to time the sample, which
-   *   the device's own counter does far better.
+   * @param hostMs The host clock when the packet arrived. Used to recover
+   *   wraps that went by unseen — see below — and to bind an anchor to the
+   *   stream's first sample, never to time later samples, which the device's
+   *   own counter does far better.
+   * @param arrivalMs When the read that carried the packet's last byte arrived,
+   *   for a client that knows it and decodes later — both clients here decode a
+   *   packet only once the next one is in, up to a sample period after it
+   *   arrived. An estimated anchor judges each packet's delay by it (DEV-1646);
+   *   nothing else does, so a host anchor still binds at `hostMs`. Defaults to
+   *   `hostMs`.
    * @returns the sample's place on the timeline, or, for a packet whose counter
    *   field is an invalid `0x000000`, the previous sample's place with
    *   {@link StreamStamp.invalid} set and the timeline untouched.
    */
-  stamp(raw: number, hostMs?: number): StreamStamp {
+  stamp(raw: number, hostMs?: number, arrivalMs?: number): StreamStamp {
     const unwrapped = this._unwrap(raw, hostMs);
 
     /* An invalid record. Every piece of timeline state holds where it is —
@@ -657,13 +665,13 @@ export class StreamTimeline {
          than any before it, places the stream better. The sample itself
          carries the first packet's placement, as the ones before it do, and
          moves with them. The one that closes the window counts. */
-      const closes = this._watch(unwrapped, hostMs);
+      const closes = this._watch(unwrapped, arrivalMs ?? hostMs);
       const stamp = this._describe(unwrapped, false);
       if (closes) this._place();
       return stamp;
     }
 
-    if (this._pending) this._resolveAnchor(unwrapped, hostMs);
+    if (this._pending) this._resolveAnchor(unwrapped, hostMs, arrivalMs ?? hostMs);
 
     return this._describe(unwrapped, false);
   }
@@ -831,24 +839,28 @@ export class StreamTimeline {
    * Turn a pending anchor into a resolved one, now that a sample's unwrapped
    * tick value is known to bind it to.
    *
-   * An estimated anchor binds to this first sample only provisionally, and
-   * starts settling (see {@link settling}) — when the sample has an arrival
-   * time to judge its delay by. Without one it binds as it always has.
+   * An estimated anchor binds to this first sample only provisionally, by its
+   * arrival, and starts settling (see {@link settling}) — when the sample has
+   * an arrival time to judge its delay by. Without one it binds as it always
+   * has. Every other anchor binds at `hostMs`.
    */
-  private _resolveAnchor(unwrapped: number, hostMs?: number): void {
+  private _resolveAnchor(unwrapped: number, hostMs?: number, arrivalMs?: number): void {
     const pending = this._pending;
     if (!pending) return;
     this._pending = null;
-    this._anchor = this._bind(pending, unwrapped, hostMs ?? pending.hostMs);
-    if (this._anchor && pending.kind === 'rwc-estimated' && hostMs !== undefined) {
+    if (pending.kind === 'rwc-estimated' && arrivalMs !== undefined) {
+      this._anchor = this._bind(pending, unwrapped, arrivalMs);
+      if (!this._anchor) return;
       this._settling = {
         request: pending,
-        untilHostMs: hostMs + ESTIMATE_WINDOW_MS,
+        untilHostMs: arrivalMs + ESTIMATE_WINDOW_MS,
         fastestTicks: unwrapped,
-        fastestHostMs: hostMs,
+        fastestHostMs: arrivalMs,
       };
       this._owedShiftMs = 0;
+      return;
     }
+    this._anchor = this._bind(pending, unwrapped, hostMs ?? pending.hostMs);
   }
 
   /**

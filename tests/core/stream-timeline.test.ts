@@ -766,6 +766,31 @@ describe('rwc-estimated: placed by the packet with the least delay (DEV-1646)', 
     expect(t.settling).toBe(true);
   });
 
+  it('judges delay by the packet’s arrival when the client decoded it later', () => {
+    /* Both clients decode a packet only once the next one is in, a period
+       later. Judged by that, every packet looks a period slower than it was,
+       and the stream sits a period late. Each packet here arrived 8 ms after
+       it was sampled and was decoded one period after that. */
+    const t = anchored();
+    const given: number[] = [];
+    for (let n = 0; t.settling || n === 0; n++) {
+      const arrival = sampled(n) + 8;
+      given.push(t.stamp(C0 + n * PERIOD_TICKS, arrival + PERIOD_MS, arrival).unixMs!);
+    }
+    const shift = t.settle();
+    given.forEach((u, n) => expect(u + shift).toBeCloseTo(truth(n) + 8, 3));
+    // The window is the arrivals' too: half a second from the first.
+    expect(t.state.anchorHostMs).toBeCloseTo(sampled(0) + 8, 3);
+  });
+
+  it('leaves a host anchor at the moment the first packet was decoded', () => {
+    // The arrival is the estimated anchor's alone; the host anchor is as it was.
+    const t = new StreamTimeline();
+    t.anchorToHost(MID);
+    const s = t.stamp(C0, sampled(0) + 30, sampled(0) + 8);
+    expect(s.unixMs).toBe(sampled(0) + 30);
+  });
+
   it('holds an invalid zero inside the window without letting it close the window', () => {
     const t = anchored();
     stampAt(t, 0, 50);

@@ -43,6 +43,7 @@ import { buildStreamSchema, type StreamSchemaBase } from './streamSchema.js';
 import { CHANNEL_UNITS } from '../../core/units.js';
 import { StreamTimeline, type TimelineState } from '../../core/StreamTimeline.js';
 import { SettlingHold } from '../../core/SettlingHold.js';
+import { ArrivalLog } from '../../core/ArrivalLog.js';
 import { UNIX_TIMESTAMP_NAME } from '../calibration/streamChannels.js';
 import {
   ADC_BITS,
@@ -948,6 +949,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
     { onError: (e) => this._log('onStreamFrame handler error (held frames)', e) },
   );
 
+  /** When each byte in {@link _rxBuf} arrived, so a packet is timed by its arrival. */
+  private readonly _rxArrivals = new ArrivalLog();
+
   /**
    * Whether {@link startStreaming} reads the real-world clock first, to place
    * samples on a wall clock. Default true; one round trip.
@@ -1615,7 +1619,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
       if (this._lastAckRemainder) {
         if (this._streaming && this._lastAckRemainder[0] === OPCODES.DATA_PACKET) {
           this._log('Appending DATA remainder after ACK to stream buffer');
-          this._rxBuf = concatU8(this._rxBuf, this._lastAckRemainder);
+          this._appendRx(this._lastAckRemainder);
         } else if (this._dataRateTestActive) {
           /* Test packets behind the start ACK, or behind a counter byte taken
            * for the stop ACK. Test traffic, never a status push, whatever its
@@ -1650,13 +1654,13 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // 2) During streaming, all bytes are data-plane, bar the bare ACKs and NACKs
     //    the stream parser finds between packets
     if (this._streaming) {
-      this._rxBuf = concatU8(this._rxBuf, chunk);
+      this._appendRx(chunk);
     } else {
       this._emitTemp(chunk);
       this._maybeEmitDeviceStatus(chunk);
       this._maybeEmitEventRecords(chunk);
       if (chunk.length && chunk[0] === OPCODES.DATA_PACKET) {
-        this._rxBuf = concatU8(this._rxBuf, chunk);
+        this._appendRx(chunk);
       }
     }
 
@@ -1817,7 +1821,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // takes the bare ACKs and NACKs the firmware queues between packets
     // (`_streamReplyLength`), though no reply with more in it.
     if (this._streaming) {
-      this._rxBuf = concatU8(this._rxBuf, chunk);
+      this._appendRx(chunk);
       this._parseStreamIfPossible();
       return;
     }
@@ -1846,7 +1850,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
 
     if (stopped) {
       this._ctrlBuf = new Uint8Array(0);
-      this._rxBuf = concatU8(this._rxBuf, rest);
+      this._appendRx(rest);
       this._parseStreamIfPossible();
     } else {
       this._ctrlBuf = rest;
@@ -4557,7 +4561,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
       this._streaming = true;
       if (remainder?.length) {
         if (remainder[0] === OPCODES.DATA_PACKET) {
-          this._rxBuf = concatU8(this._rxBuf, remainder);
+          this._appendRx(remainder);
         } else {
           this._emitTemp(remainder);
         }
@@ -4773,7 +4777,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
       this._streaming = true;
       if (remainder?.length) {
         if (remainder[0] === OPCODES.DATA_PACKET) {
-          this._rxBuf = concatU8(this._rxBuf, remainder);
+          this._appendRx(remainder);
         } else {
           this._emitTemp(remainder);
         }
@@ -5170,6 +5174,17 @@ export class Shimmer3RClient extends BaseShimmerClient {
     }
     this.onStreamFrame?.(oc);
     return this._linkGeneration === link;
+  }
+
+  /**
+   * Append bytes to the stream buffer, noting when they arrived. Every append
+   * goes through here, so {@link _rxArrivals} can time any byte still
+   * buffered. A remainder held back from an earlier read is timed now, a few
+   * microtasks after it came.
+   */
+  private _appendRx(bytes: Uint8Array): void {
+    this._rxArrivals.append(bytes.length, Date.now(), this._rxBuf.length);
+    this._rxBuf = concatU8(this._rxBuf, bytes);
   }
 
   /** The calibration state one decoded frame is converted against. */
@@ -5725,7 +5740,13 @@ export class Shimmer3RClient extends BaseShimmerClient {
           /* The raw counter wraps every 512 s; the timeline unwraps it and, when
              anchored, places it on a wall clock. Both go on the frame as
              calibrated fields so a plot and a CSV can use them like any other. */
-          const stamped = this._timeline.stamp(ts, Date.now());
+          /* Decoded now, but it arrived with the read that carried its last
+             byte, up to a sample period ago: on a link with no CRC a packet is
+             decoded only once the next one's preamble is in. A Shimmer3's
+             estimated anchor judges delay by the arrival (DEV-1646). */
+          const now = Date.now();
+          const arrival = this._rxArrivals.at(buf.length, wireBytes - 1) ?? now;
+          const stamped = this._timeline.stamp(ts, now, arrival);
           oc.timestampValid = !stamped.invalid;
           oc.add('TIMESTAMP', stamped.deviceMs, CHANNEL_UNITS.MILLISECONDS, 'cal');
           if (stamped.unixMs !== null) {
