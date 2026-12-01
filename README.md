@@ -447,8 +447,10 @@ model and is a later phase).
   `SERIAL_PORT_TIMEOUT`) and the 2× MAC-read retry are ported as-is; real dock
   latency may warrant tuning. `WebSerialTransport` opens an FTDI dock or base
   port as Consensys does, RTS on and DTR off, and other ports with both on
-  (`consensysSerialControlLines`, DEV-1636). That and whether a settle delay
-  after open is needed are not yet checked on a dock through Web Serial.
+  (`consensysSerialControlLines`, DEV-1636). Those lines were checked on a
+  single dock and a Base6 with pyserial (1 Dec 2026): neither line resets a
+  docked sensor. They, and whether a settle delay after open is needed, are not
+  yet checked on a dock through Web Serial.
 - **VER payload width.** The parser accepts both the 7-byte (1-byte HW version)
   and 8-byte (2-byte HW version) layouts; which a given docked firmware returns
   needs confirming on hardware.

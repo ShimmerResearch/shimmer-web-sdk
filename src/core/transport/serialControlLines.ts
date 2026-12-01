@@ -23,8 +23,20 @@
  * understanding that the single dock holds the sensor in reset otherwise.
  * Consensys keeps RTS asserted and DTR off on that dock.
  *
- * HARDWARE-VERIFY: a Shimmer3 in a single dock and a Base6 opened with DTR
- * off through Web Serial (DEV-1636).
+ * That understanding was checked on 1 Dec 2026 and is wrong: neither line is
+ * a dock's reset. With the lines set before the port opens (pyserial, as jssc
+ * sets them), RTS on and DTR off:
+ * - in a Base6, four Shimmer3s answered MAC, version and clock on the Shimmer
+ *   UART at the first try, and the command port answered and selected each
+ *   slot;
+ * - in a single dock, a Shimmer3 (v1.01.011) and a Shimmer3R (v1.01.025)
+ *   answered the same.
+ * Raising and dropping DTR with the port open changed nothing, and the clock
+ * ran on, which a reset would have cleared. RTS off on the Shimmer3 neither
+ * held it in reset nor reset it. Recorded on DEV-1636 and shimmer-host-core#163.
+ *
+ * HARDWARE-VERIFY: the same through Web Serial end to end (Shimmer Capture web
+ * on a single dock and a Base6), which needs a person to pick the port.
  */
 
 /** FTDI's USB vendor ID: a Shimmer3's single dock (an FT2232, 0403:6010) and a base (an FT4232H, 0403:6011). */

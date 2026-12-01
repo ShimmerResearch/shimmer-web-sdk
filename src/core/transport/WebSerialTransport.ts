@@ -65,7 +65,9 @@ export interface WebSerialTransportOptions {
    * vendor (`consensysSerialControlLines`, DEV-1636): off on an FTDI port (a
    * Shimmer3's single dock, a Base6 or Base15), on otherwise (a Shimmer3R's
    * USB-C port, a Classic-Bluetooth port). Until 0.5.35 it defaulted to on for
-   * every port.
+   * every port, on the belief that the single dock holds the sensor in reset
+   * without it; a bench check on a single dock and a Base6 found neither line
+   * resets a docked sensor (1 Dec 2026, DEV-1636).
    */
   dataTerminalReady?: boolean;
   /** RTS (request-to-send) line state set right after the port opens.
