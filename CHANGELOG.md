@@ -167,6 +167,23 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A serial port is opened with the control lines Consensys uses** (DEV-1636). `WebSerialTransport` asserted DTR and RTS on every port (DEV-866), on the understanding that the single dock holds the sensor in reset otherwise.
+  - **What Consensys does:** it opens every dock and base port with RTS on and DTR off. That covers the single dock's Shimmer UART, an FT2232 (0403:6010), and a Base6 or Base15's Shimmer UART and command ports, FT4232H (0403:6011). It asserts DTR only on a Shimmer3R's own USB-C port (0483:5710). The sources are the Java driver's `SerialPortCommJssc` defaults, `BasicDock.initialiseDock`, `SmartDock` and `SmartDockUart`. A Classic-Bluetooth port gets jssc's defaults, both lines on.
+  - **Now:** unless the caller passes `dataTerminalReady` or `requestToSend`, the lines follow the port's USB vendor (`SerialPort.getInfo()`). An FTDI port, a dock or a base, gets DTR off. Any other port gets DTR on, including a Shimmer3R's USB-C port, a Bluetooth port, or one that gives no vendor. RTS is on for every port. `consensysSerialControlLines(info)` is the rule, and `FTDI_USB_VENDOR_ID` is exported.
+  - **Who this affects:** an app that opens a dock or base with the default options, as Shimmer Capture web does, now leaves DTR deasserted there. An app that passes the lines itself, such as neurolynq-web-sdk's `SPAN_SERIAL_OPTIONS`, is unaffected.
+  - **Checked on a bench, 1 Dec 2026, and DEV-866's reason doesn't hold: neither line is a dock's reset.** The lines were set before the port opened, with pyserial, as jssc sets them: RTS on, DTR off.
+    - **Base6:** four Shimmer3s answered MAC, version and clock at the first try, and the command port selected each slot.
+    - **Single dock:** a Shimmer3 (v1.01.011) and a Shimmer3R (v1.01.025) answered the same.
+    - **Toggling the lines:** raising and dropping DTR with the port open changed nothing, and the device clock ran on. With RTS off, the Shimmer3 was neither held in reset nor reset.
+  - **Not yet checked through Web Serial** (Shimmer Capture web on a dock), which needs a person to pick the port. The rule keeps `HARDWARE-VERIFY:` for that.
+  - **`shimmer-host-core`** gets the same rule in its own change, DEV-1634 (shimmer-host-core#163). It keys on the USB vendor in the same way.
+- **The clock is written over the dock to a Verisense on the NeuroLynQ node firmware** (DEV-1636). `isSupportedRtcConfigViaUart` now includes the Java driver's DEV-1047 branch, `isVerisenseNeuroLynQ`: Verisense hardware 61, 62, 63, 64 or 68 with firmware identifier 9 (GQ_802154).
+  - The node serves that write as a GQ does (verisense-firmware `gq_dock_dispatch.c`, `GQ_DOCK_PROP_RWC_CFG_TIME`).
+  - The Java branch is in ShimmerResearch/Shimmer-Java-Android-API#308, still open on 30 Nov 2026. Java master doesn't have it yet.
+  - **Who uses it:** only `WiredShimmerClient.writeInfoMemConfig` reads this gate. neurolynq-web-sdk has its own dock client.
+  - **`shimmer-host-core` needs nothing for this:** its dock session connects only to a Shimmer3 or a Shimmer3R (`dock.rs`, refusing other hardware at the version read).
+  - Version 0.5.37, for vendoring into Shimmer Capture web; the Web Serial check above is still to do. No release is meant to follow on its own.
+
 - **Shimmer3/3R configuration follows the Java driver in six more places** (DEV-1637), from the 30 Nov parity audit (DEV-1134).
   - **A blank or unreadable board carries nothing that needs one.** `sensorAvailability` and `checkSensorRules` gated nothing when `boardId` was null. The Java driver's board is then UNKNOWN, or 0x00/0xFF on a blank page, and it matches no sensor's list of compatible boards (`ShimmerDevice.isVerCompatibleWithAnyOf`). So `sensorMapCheckandCorrectHwDependencies` turns GSR, ExG, the bridge amplifier and the internal ADC lines off.
     - **Now**, once the device has said what it is (`generation` known), a null board, or a `boardId` of 0x00 or 0xFF, blocks all four. The ADC lines are blocked too, not only warned about.
