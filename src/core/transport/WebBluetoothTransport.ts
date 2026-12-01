@@ -62,11 +62,24 @@ export interface WebBluetoothTransportOptions {
   device?: BluetoothDevice | null;
   /**
    * Default acknowledgement mode for {@link write} when the per-write option is
-   * unset. `true` → write-with-response (`writeValue`); `false` →
-   * write-without-response when the characteristic supports it, else
-   * `writeValue`.
+   * unset. `true` → `writeValue`, which a browser sends with response where
+   * the characteristic takes that and without response where it takes only
+   * that; `false` → write-without-response when the characteristic supports
+   * it, else `writeValue`.
    */
   defaultWriteWithResponse?: boolean;
+  /**
+   * The most bytes one GATT write may carry, whatever the link's MTU allows.
+   * A longer {@link WebBluetoothTransport.write} goes out as pieces of at most
+   * this many bytes, in order, each awaited before the next. The device reads
+   * them as one byte stream.
+   *
+   * Omitted, each write goes out whole, as one GATT write. Set it when the
+   * peripheral cannot take what the MTU says it can: a Shimmer3R's IF820 on
+   * module firmware v1.4.16.16 never answers a write of 64 bytes or more
+   * (`SHIMMER3R_DEFAULTS.BLE_MAX_WRITE_BYTES`).
+   */
+  maxWriteBytes?: number;
   /** Enable verbose console logging. */
   debug?: boolean;
   /** Log tag prefix. Defaults to `[WebBluetoothTransport]`. */
@@ -99,6 +112,9 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private readonly _rxFlowCharUUID?: string;
   private readonly _requestDeviceOptions?: RequestDeviceOptions;
   private readonly _defaultWriteWithResponse: boolean;
+  private readonly _maxWriteBytes: number | null;
+  /** The writes, one after another, so the pieces of two never interleave. */
+  private _writing: Promise<unknown> = Promise.resolve();
   private readonly _debug: boolean;
   private readonly _logTag: string;
 
@@ -123,6 +139,15 @@ export class WebBluetoothTransport implements ShimmerTransport {
     this._requestDeviceOptions = opts.requestDeviceOptions;
     this._device = opts.device ?? null;
     this._defaultWriteWithResponse = opts.defaultWriteWithResponse ?? false;
+    if (
+      opts.maxWriteBytes !== undefined &&
+      !(Number.isInteger(opts.maxWriteBytes) && opts.maxWriteBytes > 0)
+    ) {
+      throw new RangeError(
+        `maxWriteBytes must be a whole number above 0, not ${opts.maxWriteBytes}`,
+      );
+    }
+    this._maxWriteBytes = opts.maxWriteBytes ?? null;
     this._debug = opts.debug ?? false;
     this._logTag = opts.logTag ?? '[WebBluetoothTransport]';
   }
@@ -293,23 +318,56 @@ export class WebBluetoothTransport implements ShimmerTransport {
     }
   }
 
-  async write(data: Uint8Array, opts?: TransportWriteOptions): Promise<void> {
-    if (!this._writeChar) throw new Error('Not connected (write characteristic missing)');
+  /**
+   * Send `data` to the write characteristic.
+   *
+   * Writes go out one after another, in the order they were called: a write
+   * starts once the one before it has finished, failed or not, so the pieces
+   * of two writes never interleave. With
+   * {@link WebBluetoothTransportOptions.maxWriteBytes} set, a longer write goes
+   * as pieces of at most that many bytes, each awaited before the next. A piece
+   * that fails fails the write, and the pieces after it are not sent.
+   */
+  write(data: Uint8Array, opts?: TransportWriteOptions): Promise<void> {
+    if (!this._writeChar) {
+      return Promise.reject(new Error('Not connected (write characteristic missing)'));
+    }
     const withResponse = opts?.withResponse ?? this._defaultWriteWithResponse;
-    const buf = toArrayBuffer(data);
-    this._log('write', data);
+    // Copied now: the write may wait for the one before it, and the caller may
+    // reuse its buffer meanwhile.
+    const bytes = data.slice();
+    this._log('write', bytes);
+    const send = async (): Promise<void> => {
+      const max = this._maxWriteBytes;
+      if (max === null || bytes.length <= max) {
+        await this._writeOne(bytes, withResponse);
+        return;
+      }
+      for (let at = 0; at < bytes.length; at += max) {
+        await this._writeOne(bytes.subarray(at, at + max), withResponse);
+      }
+    };
+    const done = this._writing.then(send, send);
+    this._writing = done.catch(() => {});
+    return done;
+  }
 
+  /** One GATT write. */
+  private async _writeOne(data: Uint8Array, withResponse: boolean): Promise<void> {
+    const char = this._writeChar;
+    if (!char) throw new Error('Not connected (write characteristic missing)');
+    const buf = toArrayBuffer(data);
     if (withResponse) {
-      await this._writeChar.writeValue(buf);
+      await char.writeValue(buf);
       return;
     }
-    const ext = this._writeChar as BluetoothRemoteGATTCharacteristic & {
+    const ext = char as BluetoothRemoteGATTCharacteristic & {
       writeValueWithoutResponse?(value: BufferSource): Promise<void>;
     };
     if (ext.writeValueWithoutResponse) {
       await ext.writeValueWithoutResponse(buf);
     } else {
-      await this._writeChar.writeValue(buf);
+      await char.writeValue(buf);
     }
   }
 

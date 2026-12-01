@@ -233,16 +233,21 @@ const INFOMEM_MAC_OFFSET = 224;
  *
  * The 64-byte BLE default cited DEV-802, but that was a Verisense receive
  * buffer (102 bytes), not a Shimmer3/3R limit. This firmware takes 128-byte
- * payloads for both commands (`MAX_COMMAND_ARG_SIZE` 131, plus the opcode), the
- * IF820 negotiates a 517-byte ATT MTU so the 132-byte command is one write,
+ * payloads for both commands (`MAX_COMMAND_ARG_SIZE` 131, plus the opcode),
  * and a 128-byte page written over BLE stored exactly on a Shimmer3R on
  * v1.01.027 (unit 5307, IF820 v1.4.16.16).
  *
  * Through this client and a browser's Web Bluetooth (headless Chrome, the
- * same unit and firmware), the default sent three 132-byte GATT writes at 0,
- * 128 and 256, and every calibration block read back exactly, in the config
- * bytes and in the dump. `chunkBytes: 64` on the same link reproduced the
- * DEV-1562 mix.
+ * same unit and firmware, 25 Nov 2026), the default sent three 132-byte GATT
+ * writes at 0, 128 and 256, and every calibration block read back exactly, in
+ * the config bytes and in the dump. `chunkBytes: 64` on the same link
+ * reproduced the DEV-1562 mix.
+ *
+ * A chunk is one command, not one GATT write. Over BLE the transport now cuts
+ * each command into writes of at most `SHIMMER3R_DEFAULTS.BLE_MAX_WRITE_BYTES`
+ * (DEV-1645), which the firmware reads back into the same command, so the
+ * page alignment above is unchanged. On 1 Dec 2026 the same unit, 5307, then
+ * on v1.01.029, never answered a 132-byte write, and F3F8 never did either.
  *
  * HARDWARE-VERIFY: nothing has tried an RN4678 Shimmer3 over BLE or an IF820
  * test build.
@@ -1130,8 +1135,11 @@ export class Shimmer3RClient extends BaseShimmerClient {
     return new WebBluetoothTransport({
       serviceUUID: this.serviceUUID,
       // Shimmer3R: the RX characteristic is the host→device write pipe; TX is the
-      // device→host notify pipe. Writes are acknowledged (write-with-response),
-      // matching the previous `rx.writeValue(...)` behaviour.
+      // device→host notify pipe. Writes use `writeValue`, matching the previous
+      // `rx.writeValue(...)` behaviour. The default RX characteristic (…ca102)
+      // takes only writes without response, refusing a write with response
+      // ("Write Not Permitted", seen from Bleak), so the browser sends each one
+      // without response.
       writeCharUUID: this.rxUUID,
       notifyCharUUID: this.txUUID,
       // CYSPP's Unacknowledged Data characteristic (the default `txUUID`) is
@@ -1147,6 +1155,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
         optionalServices: this.requestedOptionalServices(),
       },
       defaultWriteWithResponse: true,
+      // IF820 module firmware v1.4.16.16 never answers a write of 64 bytes or
+      // more, so a longer command goes in pieces (DEV-1645).
+      maxWriteBytes: SHIMMER3R_DEFAULTS.BLE_MAX_WRITE_BYTES,
       debug: this.debug,
       logTag: '[Shimmer3R:ble]',
     });

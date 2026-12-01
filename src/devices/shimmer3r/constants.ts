@@ -287,6 +287,26 @@ export const SHIMMER3R_DEFAULTS = Object.freeze({
    * see {@link WebBluetoothTransportOptions.rxFlowCharUUID}.
    */
   CHAR_RX_FLOW_UUID: '65333333-a115-11e2-9e9a-0800200ca103',
+  /**
+   * The most bytes the host puts in one BLE write to the Shimmer3R: longer
+   * commands go as pieces of this many bytes, which the firmware reads as one
+   * stream, as it reads Bluetooth Classic
+   * ({@link WebBluetoothTransportOptions.maxWriteBytes}).
+   *
+   * The IF820's module firmware v1.4.16.16, which every shipped Shimmer3R
+   * runs, never answers a single write of 64 bytes or more (DEV-1645). The
+   * command goes unACKed and that connection stops answering; from Chrome the
+   * link drops. A new connection recovers, with no power cycle. Measured on
+   * 1 Dec 2026 with a 132-byte SET_INFOMEM on units F3F8 and 5307: one write,
+   * and pieces of 128, 100 or 64 bytes, failed every time, and pieces of
+   * 20 to 63 bytes were ACKed every time. The same holds on the acknowledged
+   * data characteristic (`…ca101`, write with response). v1.4.18.18 test
+   * builds took every size.
+   *
+   * 20 is what one write carries at the smallest MTU (23), so every link
+   * takes it. Commands are short: the longest, 132 bytes, costs seven writes.
+   */
+  BLE_MAX_WRITE_BYTES: 20,
 } as const);
 
 /**
