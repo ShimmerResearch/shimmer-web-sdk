@@ -21,6 +21,8 @@ import {
 } from '../calibration/index.js';
 import { CHANNEL_UNITS } from '../../core/units.js';
 import { StreamTimeline, TICKS_PER_MS, type TimelineState } from '../../core/StreamTimeline.js';
+import { SettlingHold } from '../../core/SettlingHold.js';
+import { ArrivalLog } from '../../core/ArrivalLog.js';
 import { UNIX_TIMESTAMP_NAME } from '../calibration/streamChannels.js';
 import {
   msToRtcBytesLE,
@@ -334,6 +336,21 @@ export class Shimmer3Client extends BaseShimmerClient {
    * anything older than LogAndStream 0.5.4.
    */
   private _timeline = new StreamTimeline({ timestampBits: 24 });
+
+  /**
+   * Holds a stream's first frames while an estimated anchor settles — the first
+   * half-second after {@link getRtcTime} — and gives them out moved to the
+   * fastest packet's placement (DEV-1646). Every other frame goes straight
+   * through. See {@link SettlingHold}.
+   */
+  /** When each byte in {@link _rxBuf} arrived, so a packet is timed by its arrival. */
+  private readonly _rxArrivals = new ArrivalLog();
+
+  private _streamHold = new SettlingHold<ObjectCluster>(
+    this._timeline,
+    (oc, shiftMs) => this._giveStreamFrame(oc, shiftMs),
+    { onError: (e) => this._log('onStreamFrame handler error (held frames)', e) },
+  );
 
   /** Whether {@link startStreaming} reads the real-world clock first. */
   anchorStreamClock = true;
@@ -650,6 +667,11 @@ export class Shimmer3Client extends BaseShimmerClient {
    * through disconnect() alone. Web Serial in Chrome is untested.
    */
   private _resetLinkProtocolState(): void {
+    /* Frames held while a Shimmer3's anchor settled came over this link and
+       are real: they go out before the link's end is reported, placed by the
+       fastest packet so far. A handler that ends the link from inside one
+       stops the rest. */
+    this._streamHold.release();
     this._rxBuf = new Uint8Array(0);
     this._streaming = false;
     this._streamStarting = false;
@@ -692,6 +714,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     if (!chunk || chunk.length === 0) return;
     this._log('Notify len=', chunk.length, 'data=', chunk);
     this._rxSeq += 1; // for quiescence detection
+    this._rxArrivals.append(chunk.length, Date.now(), this._rxBuf.length);
     this._rxBuf = concatU8(this._rxBuf, chunk);
 
     // While a residual-drain is in progress the drain loop owns the buffer:
@@ -1007,11 +1030,17 @@ export class Shimmer3Client extends BaseShimmerClient {
    * packet timestamp is the low 24 bits of this very value, a Shimmer3 leaves a
    * host to estimate where the counter stood when the reply was composed. This
    * anchors the stream timeline accordingly — `rwc-estimated`, carrying half
-   * the round trip as its uncertainty.
+   * the round trip as its uncertainty. Each stream after it is placed by its
+   * packet with the least delay in the first half-second, so that much of it is
+   * held and given out together (DEV-1646; `ESTIMATE_WINDOW_MS`).
    *
-   * HARDWARE-VERIFY: not run on a real Shimmer3. Until DEV-1135 this client's
-   * framer could not size RWC_RESPONSE, so the call has never completed against
-   * a device.
+   * Run on real Shimmer3s on 1 Dec 2026 (DEV-1646, bench-tools
+   * `shimmer/shimmer3-estimate-anchor.mjs`): B8B6 (RN42 v4.77, LogAndStream
+   * v1.01.014), D1E8 (RN42 v6.15), 67A0 (RN4678 V1.00.5) and A615 (RN4678
+   * V1.23), the last three on v1.01.013, over classic Bluetooth: twelve reads,
+   * and twelve streams placed within their stated uncertainty. Until DEV-1135
+   * this client's framer could not size
+   * RWC_RESPONSE, so the call had never completed against a device before.
    *
    * @throws Error when not connected, while streaming, or when the firmware
    *   does not serve the command.
@@ -1101,6 +1130,8 @@ export class Shimmer3Client extends BaseShimmerClient {
        0.25 s and reads an ordinary 1.8 s gap as a reorder. Zero means the
        inquiry has not run, and `null` says so rather than passing it on. */
     this._timeline.setSamplingRateHz(this.samplingRateHz > 0 ? this.samplingRateHz : null);
+    // Nothing is held by now - a stop gives held frames out - but never across a reset.
+    this._streamHold.release();
     this._timeline.reset();
     /* The on-the-fly gyro window is round(fs) samples, sized when a stream
        starts (Java's initializeAlgorithms). What it already holds is kept, as
@@ -2021,6 +2052,10 @@ export class Shimmer3Client extends BaseShimmerClient {
     if (this._rxBuf.length) {
       this._log('stop drain: discarding', this._rxBuf.length, 'residual byte(s)');
     }
+    /* A stream stopped inside its first half-second still gives out what it
+       held, before it is reported stopped. */
+    this._streamHold.release();
+    if (!this._link.isCurrent(link)) return;
     this._streaming = false;
     this._rxBuf = new Uint8Array(0);
     this._emitStatus('Streaming stopped.');
@@ -2092,7 +2127,13 @@ export class Shimmer3Client extends BaseShimmerClient {
           oc.add('TIMESTAMP', ts, CHANNEL_UNITS.TICKS, 'raw');
           /* Unwrap the counter — every 2 s on older firmware, every 512 s on
              newer — and place it on a wall clock when anchored. */
-          const stamped = this._timeline.stamp(ts, Date.now());
+          /* Decoded now, but it arrived with the read that carried its last
+             byte, up to a sample period ago: a packet is decoded only once
+             the next one's preamble is in. A Shimmer3's estimated anchor
+             judges delay by the arrival (DEV-1646). */
+          const now = Date.now();
+          const arrival = this._rxArrivals.at(buf.length, frameBytes - 1) ?? now;
+          const stamped = this._timeline.stamp(ts, now, arrival);
           oc.timestampValid = !stamped.invalid;
           oc.add('TIMESTAMP', stamped.deviceMs, CHANNEL_UNITS.MILLISECONDS, 'cal');
           if (stamped.unixMs !== null) {
@@ -2131,7 +2172,8 @@ export class Shimmer3Client extends BaseShimmerClient {
 
           this._lastTs = ts;
           this._calibrateData(oc);
-          this.onStreamFrame?.(oc);
+          // Held, while a Shimmer3's estimated anchor settles; otherwise given out now.
+          this._streamHold.offer(oc, stamped);
           if (!this._link.isCurrent(link)) return;
           buf = buf.subarray(frameBytes);
         } catch (e) {
@@ -2145,6 +2187,24 @@ export class Shimmer3Client extends BaseShimmerClient {
       buf = buf.subarray(1); // resync
     }
     this._rxBuf = buf.length ? new Uint8Array(buf) : new Uint8Array(0);
+  }
+
+  /**
+   * Give one decoded frame to {@link onStreamFrame}, its wall-clock time moved
+   * by `shiftMs` — non-zero only for a frame held while a Shimmer3's estimated
+   * anchor settled ({@link _streamHold}).
+   *
+   * @returns false when the handler ended the link, so nothing more of it is
+   *   given out.
+   */
+  private _giveStreamFrame(oc: ObjectCluster, shiftMs: number): boolean {
+    const link = this._link.current;
+    if (shiftMs !== 0) {
+      const unix = oc.get(UNIX_TIMESTAMP_NAME, 'cal');
+      if (unix) unix.value += shiftMs;
+    }
+    this.onStreamFrame?.(oc);
+    return this._link.isCurrent(link);
   }
 
   /** The calibration state one decoded frame is converted against. */

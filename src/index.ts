@@ -939,6 +939,7 @@ export {
   INVALID_ZERO_WINDOW_TICKS,
   REORDER_PERIODS,
   MAX_WINDOW_DIVISOR,
+  ESTIMATE_WINDOW_MS,
   reorderWindowTicks,
 } from './core/StreamTimeline.js';
 export type {
@@ -948,6 +949,10 @@ export type {
   TimestampBits,
   StreamTimelineOptions,
 } from './core/StreamTimeline.js';
+// Holding a Shimmer3's first half-second of samples while its estimated anchor
+// settles, for a host that stamps frames itself.
+export { SettlingHold } from './core/SettlingHold.js';
+export type { SettlingHoldOptions } from './core/SettlingHold.js';
 
 // Which sensors can be enabled together, which need the expansion rail, and
 // which need a particular board. Pure, so a configuration editor can consult it
