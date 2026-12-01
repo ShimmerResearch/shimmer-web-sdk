@@ -20,7 +20,7 @@
  * | Anchor | When | Accuracy |
  * |---|---|---|
  * | `rwc-aligned` | Shimmer3R | exact, to the tick |
- * | `rwc-estimated` | Shimmer3 | ± half the round trip |
+ * | `rwc-estimated` | Shimmer3 | ± half the round trip, plus the fastest packet's own delay (always later) |
  * | `host` | no real-world clock set, or firmware without the command | ± half the round trip, and wrong by however wrong the sensor's clock is |
  *
  * The first is available because on a Shimmer3R the stream's timestamp **is**
@@ -40,6 +40,20 @@
  * can only estimate where the counter stood when the reply was composed, which
  * is what `rwc-estimated` does and why it carries the round trip as its
  * uncertainty.
+ *
+ * That estimate needs a sample whose sampling time the host knows, and the
+ * nearest it has is a packet's arrival. Every packet arrives later than it was
+ * sampled, never earlier, so each one places the stream too late by its own
+ * delay — and a stream's first packets are its slowest. On Shimmer3s over BLE
+ * the first came 40 to 48 ms behind the fastest of the next half-second, in
+ * five streams of five (DEV-1643), which put the whole stream outside the
+ * uncertainty it reported. So the stream is placed by the packet with the least
+ * delay in its first {@link ESTIMATE_WINDOW_MS} of arrivals, and its samples
+ * are provisional until then: see {@link StreamTimeline.settle}, and
+ * `SettlingHold` for holding them. What is left is that fastest packet's own delay, which
+ * the reported uncertainty does not include and which always errs late. The
+ * rule is the firmware doc's (log-and-stream-common
+ * `docs/SHIMMER3_TIMEKEEPING.md` §7.1), and shimmer-host-core has it too.
  *
  * `host` is the Consensys method: the host's own clock at the first packet,
  * carried forward by the device's counter
@@ -137,6 +151,17 @@ export function reorderWindowTicks(
  */
 export const CLOCK_DRIFT_PPM_ASSUMED = 20;
 
+/**
+ * How long an estimated (Shimmer3) anchor watches a stream's first arrivals for
+ * the packet with the least delay, in milliseconds of host time from the first.
+ *
+ * Half a second: the first packets of a Shimmer3 stream are slow for a few
+ * hundred milliseconds, and a host holds the samples for this long before it
+ * can give them out. The same window as shimmer-host-core's
+ * `ESTIMATE_WINDOW_MS`.
+ */
+export const ESTIMATE_WINDOW_MS = 500;
+
 /** Where a timeline's wall-clock time came from. See the module docblock. */
 export type TimelineSource = 'rwc-aligned' | 'rwc-estimated' | 'host';
 
@@ -178,6 +203,18 @@ export interface StreamStamp {
    * that need a true time axis should drop the sample.
    */
   invalid: boolean;
+  /**
+   * True while an estimated (Shimmer3) anchor is still looking for the packet
+   * with the least delay — see {@link ESTIMATE_WINDOW_MS}. `unixMs` is then the
+   * first packet's placement, and moves by what {@link StreamTimeline.settle}
+   * returns. Hold such a sample until the timeline is no longer
+   * {@link StreamTimeline.settling}, as `SettlingHold` does, rather than
+   * show a time that is about to change.
+   *
+   * The sample that closes the window is provisional too. False for every
+   * other anchor, and when there is none.
+   */
+  provisional: boolean;
 }
 
 /** What a host should be told about a timeline's anchor. */
@@ -193,6 +230,11 @@ export interface TimelineState {
    * Zero for `rwc-aligned` — the arithmetic is exact. Half the measured round
    * trip for the other two, which is the best a single request/response
    * exchange can say about when the far end read its clock.
+   *
+   * For `rwc-estimated` the fastest packet's own delay adds to it, and always
+   * late: the stream is placed by the packet in its first
+   * {@link ESTIMATE_WINDOW_MS} that arrived soonest after it was sampled, and
+   * no packet arrives before it was sampled.
    */
   anchorUncertaintyMs: number;
   /**
@@ -200,6 +242,14 @@ export interface TimelineState {
    * the anchor is still waiting for its first sample.
    */
   skewMs: number | null;
+  /**
+   * True while an estimated anchor is watching the stream's first
+   * {@link ESTIMATE_WINDOW_MS} of arrivals for the packet with the least delay.
+   * The anchor fields above stay `null` until it is placed, as they do before
+   * the first sample, and the samples stamped meanwhile are
+   * {@link StreamStamp.provisional}.
+   */
+  settling: boolean;
   /**
    * For an aligned anchor, how far this host's clock could have been wrong and
    * still have selected the same wrap of the counter, in milliseconds. `null`
@@ -249,6 +299,22 @@ interface ResolvedAnchor {
   /** See {@link TimelineState.wrapMarginMs}. */
   wrapMarginMs: number | null;
   skewMs: number | null;
+}
+
+/**
+ * An estimated anchor within its first {@link ESTIMATE_WINDOW_MS} of arrivals:
+ * the samples so far carry the first packet's placement until {@link
+ * StreamTimeline._place} moves them to the fastest packet's.
+ */
+interface Settling {
+  /** The clock reading being placed. */
+  request: PendingAnchor;
+  /** Host time the window closes at. */
+  untilHostMs: number;
+  /** The packet with the least delay so far: its unwrapped ticks… */
+  fastestTicks: number;
+  /** …and its arrival on the host's clock. */
+  fastestHostMs: number;
 }
 
 /** Options for {@link StreamTimeline}. */
@@ -304,6 +370,13 @@ export class StreamTimeline {
    * restart, whereas the binding is to an unwrapped tick origin that does not.
    */
   private _request: PendingAnchor | null = null;
+  /** An estimated anchor still in its window, or `null`. See {@link settling}. */
+  private _settling: Settling | null = null;
+  /**
+   * How far the provisional samples move, in ms, once the anchor is placed:
+   * zero or less, and taken by {@link settle}.
+   */
+  private _owedShiftMs = 0;
 
   constructor(opts: StreamTimelineOptions = {}) {
     this._bits = opts.timestampBits ?? 24;
@@ -430,6 +503,11 @@ export class StreamTimeline {
     this._lastHostMs = null;
     this._wraps = 0;
     this._anchor = null;
+    /* A stream still settling is abandoned with it, shift and all: a host
+       gives its held samples out first (see SettlingHold), and a new stream
+       starts from nothing owed. */
+    this._settling = null;
+    this._owedShiftMs = 0;
     /* The binding goes; the request stays, to be re-bound to this stream's
        first sample. So a host that read the clock once, on connect, gets a
        wall-clock axis on every later stream without asking again — and for an
@@ -453,6 +531,7 @@ export class StreamTimeline {
    *   real-world clock differ by a stored offset the host cannot read.
    */
   anchorToRwc(rwcTicks: bigint, hostMs: number, opts: { rttMs?: number; aligned: boolean }): void {
+    this._placeIfSettling();
     this._pending = {
       kind: opts.aligned ? 'rwc-aligned' : 'rwc-estimated',
       rwcTicks,
@@ -469,6 +548,7 @@ export class StreamTimeline {
    * forward from there.
    */
   anchorToHost(hostMs: number, opts: { rttMs?: number } = {}): void {
+    this._placeIfSettling();
     this._pending = {
       kind: 'host',
       hostMs,
@@ -480,6 +560,7 @@ export class StreamTimeline {
 
   /** Drop any anchor and any standing request, leaving the unwrap running. */
   clearAnchor(): void {
+    this._placeIfSettling();
     this._pending = null;
     this._request = null;
     this._anchor = null;
@@ -494,6 +575,45 @@ export class StreamTimeline {
    */
   get hasAnchorRequest(): boolean {
     return this._request !== null;
+  }
+
+  /**
+   * True while an estimated anchor is watching the stream's first
+   * {@link ESTIMATE_WINDOW_MS} of arrivals for the packet with the least delay.
+   * Every sample stamped meanwhile is {@link StreamStamp.provisional}.
+   *
+   * It ends on its own when a sample arrives at or past the window's end
+   * ({@link settleDeadlineHostMs}), that sample included, or when
+   * {@link settle} is called. Only a Shimmer3's `rwc-estimated` anchor
+   * settles, and only when its samples are stamped with their arrival times.
+   */
+  get settling(): boolean {
+    return this._settling !== null;
+  }
+
+  /**
+   * The host time the settling window closes at, or `null` when the timeline
+   * is not settling. A host that holds samples sets a timer for it, so that a
+   * slow stream, or one that stops arriving, is not held past it.
+   */
+  get settleDeadlineHostMs(): number | null {
+    return this._settling?.untilHostMs ?? null;
+  }
+
+  /**
+   * Place a settling anchor now, by the fastest packet seen so far, and take
+   * how far the provisional samples stamped since it began must move.
+   *
+   * @returns milliseconds to add to each provisional sample's `unixMs`: zero or
+   *   negative, because the fastest packet can only be faster than the first.
+   *   0 when there is nothing owed, including once it has been taken — so a
+   *   host calls it once, when it gives the held samples out.
+   */
+  settle(): number {
+    this._placeIfSettling();
+    const shift = this._owedShiftMs;
+    this._owedShiftMs = 0;
+    return shift;
   }
 
   /**
@@ -532,6 +652,17 @@ export class StreamTimeline {
     this._wraps = Math.max(this._wraps, Math.max(0, Math.floor(unwrapped / this._modulo)));
     if (hostMs !== undefined) this._lastHostMs = hostMs;
 
+    if (this._settling) {
+      /* Still settling: this packet, if it arrived sooner after it was sampled
+         than any before it, places the stream better. The sample itself
+         carries the first packet's placement, as the ones before it do, and
+         moves with them. The one that closes the window counts. */
+      const closes = this._watch(unwrapped, hostMs);
+      const stamp = this._describe(unwrapped, false);
+      if (closes) this._place();
+      return stamp;
+    }
+
     if (this._pending) this._resolveAnchor(unwrapped, hostMs);
 
     return this._describe(unwrapped, false);
@@ -540,11 +671,73 @@ export class StreamTimeline {
   /** Places an unwrapped tick value on the wall clock, if there is one. */
   private _describe(unwrapped: number, invalid: boolean): StreamStamp {
     const deviceMs = unwrapped / TICKS_PER_MS;
+    const provisional = this._settling !== null;
     if (!this._anchor) {
-      return { unwrappedTicks: unwrapped, deviceMs, unixMs: null, source: null, invalid };
+      return {
+        unwrappedTicks: unwrapped,
+        deviceMs,
+        unixMs: null,
+        source: null,
+        invalid,
+        provisional,
+      };
     }
     const unixMs = this._anchor.unixMs + (unwrapped - this._anchor.unwrappedTicks) / TICKS_PER_MS;
-    return { unwrappedTicks: unwrapped, deviceMs, unixMs, source: this._anchor.source, invalid };
+    return {
+      unwrappedTicks: unwrapped,
+      deviceMs,
+      unixMs,
+      source: this._anchor.source,
+      invalid,
+      provisional,
+    };
+  }
+
+  /**
+   * Weigh one settling sample, and say whether it closes the window.
+   *
+   * Each sample implies an anchor offset — the reading's ticks, less the
+   * sample's unwrapped counter, plus the host's time since the reading — and a
+   * packet's delay adds to it one for one, so the least offset is the packet
+   * with the least delay. Only the part that differs between samples is
+   * compared: arrival less counter, both in milliseconds.
+   *
+   * A sample stamped without an arrival time says nothing about its delay, so
+   * it is neither weighed nor allowed to close the window.
+   */
+  private _watch(unwrapped: number, hostMs: number | undefined): boolean {
+    const s = this._settling;
+    if (!s || hostMs === undefined) return false;
+    const lateness = hostMs - unwrapped / TICKS_PER_MS;
+    if (lateness < s.fastestHostMs - s.fastestTicks / TICKS_PER_MS) {
+      s.fastestTicks = unwrapped;
+      s.fastestHostMs = hostMs;
+    }
+    return hostMs >= s.untilHostMs;
+  }
+
+  /**
+   * End the settling window: bind the anchor to the fastest packet seen, as it
+   * would have been bound had that packet been the first, and owe the
+   * provisional samples the difference.
+   */
+  private _place(): void {
+    const s = this._settling;
+    const provisional = this._anchor;
+    this._settling = null;
+    if (!s || !provisional) return;
+    const placed = this._bind(s.request, s.fastestTicks, s.fastestHostMs);
+    if (!placed) return;
+    /* The same offset on both sides of any tick value, so any one will do:
+       the difference is how far every provisional sample moves. */
+    const offsetMs = (a: ResolvedAnchor): number => a.unixMs - a.unwrappedTicks / TICKS_PER_MS;
+    this._owedShiftMs = offsetMs(placed) - offsetMs(provisional);
+    this._anchor = placed;
+  }
+
+  /** {@link _place}, if the timeline is settling. */
+  private _placeIfSettling(): void {
+    if (this._settling) this._place();
   }
 
   /** @returns the unwrapped tick value, or `null` when the sample is invalid. */
@@ -637,15 +830,35 @@ export class StreamTimeline {
   /**
    * Turn a pending anchor into a resolved one, now that a sample's unwrapped
    * tick value is known to bind it to.
+   *
+   * An estimated anchor binds to this first sample only provisionally, and
+   * starts settling (see {@link settling}) — when the sample has an arrival
+   * time to judge its delay by. Without one it binds as it always has.
    */
   private _resolveAnchor(unwrapped: number, hostMs?: number): void {
     const pending = this._pending;
     if (!pending) return;
-    const at = hostMs ?? pending.hostMs;
+    this._pending = null;
+    this._anchor = this._bind(pending, unwrapped, hostMs ?? pending.hostMs);
+    if (this._anchor && pending.kind === 'rwc-estimated' && hostMs !== undefined) {
+      this._settling = {
+        request: pending,
+        untilHostMs: hostMs + ESTIMATE_WINDOW_MS,
+        fastestTicks: unwrapped,
+        fastestHostMs: hostMs,
+      };
+      this._owedShiftMs = 0;
+    }
+  }
 
+  /**
+   * The anchor a clock reading gives when bound to the sample at `unwrapped`
+   * that arrived at host time `at`, or `null` for a reading that has no clock
+   * value to bind.
+   */
+  private _bind(pending: PendingAnchor, unwrapped: number, at: number): ResolvedAnchor | null {
     if (pending.kind === 'host') {
-      this._pending = null;
-      this._anchor = {
+      return {
         source: 'host',
         unwrappedTicks: unwrapped,
         unixMs: at,
@@ -654,14 +867,10 @@ export class StreamTimeline {
         wrapMarginMs: null,
         skewMs: null,
       };
-      return;
     }
 
     const rwcTicks = pending.rwcTicks;
-    if (rwcTicks === undefined) {
-      this._pending = null;
-      return;
-    }
+    if (rwcTicks === undefined) return null;
 
     /* Where the device's clock stood when this sample was taken, estimated from
        the anchor plus however long the host says has passed since. Good to tens
@@ -689,13 +898,13 @@ export class StreamTimeline {
     } else {
       /* No congruence to exploit: a Shimmer3's counter and its real-world clock
          differ by an offset only the device knows. The estimate is the answer,
-         and its error is the link's latency asymmetry. */
+         and its error is the link's latency asymmetry plus this packet's delay,
+         which is why the packet it is bound to in the end is the fastest. */
       absoluteTicks = approxTicks;
     }
 
     const unixMs = absoluteTicks / TICKS_PER_MS;
-    this._pending = null;
-    this._anchor = {
+    return {
       source: pending.kind,
       unwrappedTicks: unwrapped,
       unixMs,
@@ -722,21 +931,29 @@ export class StreamTimeline {
    * question of whether a sample has bound the anchor yet.
    */
   get state(): TimelineState {
+    /* A settling anchor is not reported: its numbers are the first packet's,
+       about to be replaced, and a host showing them would show the very
+       placement this exists to correct. */
+    const placed = this._settling ? null : this._anchor;
     return {
       source: this._anchor?.source ?? this._pending?.kind ?? this._request?.kind ?? null,
-      anchorHostMs: this._anchor?.hostMs ?? null,
-      anchorUnixMs: this._anchor?.unixMs ?? null,
-      anchorUncertaintyMs: this._anchor?.uncertaintyMs ?? 0,
-      wrapMarginMs: this._anchor?.wrapMarginMs ?? null,
-      skewMs: this._anchor?.skewMs ?? null,
+      anchorHostMs: placed?.hostMs ?? null,
+      anchorUnixMs: placed?.unixMs ?? null,
+      anchorUncertaintyMs: placed?.uncertaintyMs ?? 0,
+      wrapMarginMs: placed?.wrapMarginMs ?? null,
+      skewMs: placed?.skewMs ?? null,
+      settling: this._settling !== null,
       wraps: this._wraps,
       timestampBits: this._bits,
       reorderWindowTicks: this._reorderWindow,
     };
   }
 
-  /** True once wall-clock time is available. */
+  /**
+   * True once wall-clock time is available — for an estimated anchor, once it
+   * has been placed, not while it is {@link settling}.
+   */
   get anchored(): boolean {
-    return this._anchor !== null;
+    return this._anchor !== null && this._settling === null;
   }
 }

@@ -42,6 +42,7 @@ import {
 import { buildStreamSchema, type StreamSchemaBase } from './streamSchema.js';
 import { CHANNEL_UNITS } from '../../core/units.js';
 import { StreamTimeline, type TimelineState } from '../../core/StreamTimeline.js';
+import { SettlingHold } from '../../core/SettlingHold.js';
 import { UNIX_TIMESTAMP_NAME } from '../calibration/streamChannels.js';
 import {
   ADC_BITS,
@@ -935,6 +936,19 @@ export class Shimmer3RClient extends BaseShimmerClient {
   private _timeline = new StreamTimeline({ timestampBits: 24 });
 
   /**
+   * Holds a stream's first frames while an estimated anchor settles: only a
+   * Shimmer3 (`generation === 'shimmer3'`) after {@link getRtcTime}, whose
+   * stream is placed by its fastest packet in the first half-second
+   * (DEV-1646). A Shimmer3R's exact anchor and a host anchor never settle, so
+   * their frames go straight through. See {@link SettlingHold}.
+   */
+  private _streamHold = new SettlingHold<ObjectCluster>(
+    this._timeline,
+    (oc, shiftMs) => this._giveStreamFrame(oc, shiftMs),
+    { onError: (e) => this._log('onStreamFrame handler error (held frames)', e) },
+  );
+
+  /**
    * Whether {@link startStreaming} reads the real-world clock first, to place
    * samples on a wall clock. Default true; one round trip.
    */
@@ -1331,6 +1345,10 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * reconnect.
    */
   private _resetLinkProtocolState(): void {
+    /* Frames held while a Shimmer3's anchor settled came over this link and
+       are real: they go out before the link's end is reported, placed by the
+       fastest packet so far. */
+    this._streamHold.release();
     /* The keep-alive watches one link. Its command in flight, if any, fails
      * with the waiters below; a command waiting on it is let go at once
      * rather than when it settles, and finds its link gone. */
@@ -4590,6 +4608,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
 
   /** Undo {@link _beginStreamPlane} when the start command never took. */
   private _endStreamPlane(): void {
+    // A stream that ends inside its first half-second still gives out what it held
+    this._streamHold.release();
     this._streaming = false;
     this._rxBuf = new Uint8Array(0);
     this._streamAligned = false;
@@ -5102,6 +5122,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
        0.25 s and reads an ordinary 1.8 s gap as a reorder. Zero means the
        inquiry has not run, and `null` says so rather than passing it on. */
     this._timeline.setSamplingRateHz(this.samplingRateHz > 0 ? this.samplingRateHz : null);
+    // Nothing is held by now - the stream plane's end gives held frames out - but never across a reset.
+    this._streamHold.release();
     this._timeline.reset();
     /* The on-the-fly gyro window is round(fs) samples, sized when a stream
        starts (Java's initializeAlgorithms). What it already holds is kept, as
@@ -5130,6 +5152,24 @@ export class Shimmer3RClient extends BaseShimmerClient {
   /** Where the streamed wall-clock times come from, and how well. */
   get timelineState(): TimelineState {
     return this._timeline.state;
+  }
+
+  /**
+   * Give one decoded frame to {@link onStreamFrame}, its wall-clock time moved
+   * by `shiftMs` — non-zero only for a frame held while a Shimmer3's estimated
+   * anchor settled ({@link _streamHold}).
+   *
+   * @returns false when the handler ended the link, so nothing more of it is
+   *   given out.
+   */
+  private _giveStreamFrame(oc: ObjectCluster, shiftMs: number): boolean {
+    const link = this._linkGeneration;
+    if (shiftMs !== 0) {
+      const unix = oc.get(UNIX_TIMESTAMP_NAME, 'cal');
+      if (unix) unix.value += shiftMs;
+    }
+    this.onStreamFrame?.(oc);
+    return this._linkGeneration === link;
   }
 
   /** The calibration state one decoded frame is converted against. */
@@ -5473,6 +5513,11 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * {@link toggleLed}, which does not wait for it while streaming.
    */
   private _takeStreamReply(op: number, frame?: Uint8Array): void {
+    /* Frames held while a Shimmer3's anchor settles came before this reply,
+       and go out before it, so a status, an event record or an ACK is never
+       seen ahead of the samples it followed. The stream is placed by the
+       fastest packet so far. */
+    this._streamHold.release();
     /* A status push, whose ACK prefix acknowledges no command: reported as an
        idle one is, and never counted against a command waiting for its ACK. */
     const msg = frame ? withoutLeadingAck(frame) : null;
@@ -5733,7 +5778,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
           this._streamAligned = true;
           this._streamAlignRejects = 0;
           this._calibrateData(oc);
-          this.onStreamFrame?.(oc);
+          // Held, while a Shimmer3's estimated anchor settles; otherwise given out now.
+          this._streamHold.offer(oc, stamped);
           frames++;
           buf = buf.subarray(wireBytes);
         } catch (e: unknown) {
