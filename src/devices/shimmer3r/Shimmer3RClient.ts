@@ -1366,6 +1366,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // What the old link said about the sensor is not news on the next one
     this._lastStatusKey = null;
     this._deviceLogging = false;
+    this._timeline.setClockSet(null);
     this._rxBuf = new Uint8Array(0);
     this._ctrlBuf = new Uint8Array(0);
     // The firmware clears the opt-in on every connect and disconnect
@@ -1769,6 +1770,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
     const changed = this._lastStatusKey !== null && this._lastStatusKey !== key;
     this._lastStatusKey = key;
     this._deviceLogging = status.sdLogging;
+    // A clock never set anchors no stream (StreamTimeline.setClockSet)
+    this._timeline.setClockSet(status.rtcSet);
     return changed;
   }
 
@@ -3712,7 +3715,28 @@ export class Shimmer3RClient extends BaseShimmerClient {
       // (`Sensing/shimmer_sensing.c:445-476`, `RTC/shimmer_rtc.h:25-28`).
       aligned: this.generation === 'shimmer3r',
     });
+    await this._learnClockSet(link);
     return { ticks, unixMs };
+  }
+
+  /**
+   * Read the status once a link, after a clock read, if no status has said
+   * yet whether the clock was ever set: a clock never set anchors no stream,
+   * exact or estimated, which is then placed on this host's clock (see
+   * `StreamTimeline.setClockSet`). Every status this link reports keeps it
+   * current after that ({@link _rememberStatus}), and a clock write sets it.
+   *
+   * Best-effort: a read that fails leaves it unknown, and the clock read is
+   * used, as it always was. shimmer-host-core reads the status in its
+   * handshake for the same purpose.
+   */
+  private async _learnClockSet(link: number): Promise<void> {
+    if (this._timeline.clockSet !== null || this._linkGeneration !== link) return;
+    try {
+      await this.getStatus();
+    } catch (e) {
+      this._log('getRtcTime: status not read; the clock read is used as it is', e);
+    }
   }
 
   /**
@@ -3746,6 +3770,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
        what it asked for but not what the device rounded it to, and a re-read is
        one round trip. */
     this._timeline.clearAnchor();
+    // Set now, whatever the last status said: a clock read after this anchors a stream.
+    this._timeline.setClockSet(true);
     this._emitStatus('RWC set');
   }
 

@@ -672,6 +672,8 @@ export class Shimmer3Client extends BaseShimmerClient {
        fastest packet so far. A handler that ends the link from inside one
        stops the rest. */
     this._streamHold.release();
+    // Whether the clock was ever set is the device's, and the next link may be another's
+    this._timeline.setClockSet(null);
     this._rxBuf = new Uint8Array(0);
     this._streaming = false;
     this._streamStarting = false;
@@ -1068,7 +1070,28 @@ export class Shimmer3Client extends BaseShimmerClient {
       // Never aligned on a Shimmer3: see the docblock above.
       aligned: false,
     });
+    await this._learnClockSet(link);
     return { ticks, unixMs: Number(ticks) / TICKS_PER_MS };
+  }
+
+  /**
+   * Read the status once a link, after a clock read, if no status has said
+   * yet whether the clock was ever set: a clock never set anchors no stream,
+   * which is then placed on this host's clock (see
+   * `StreamTimeline.setClockSet`). Every status this link reports keeps it
+   * current after that, and a clock write sets it.
+   *
+   * Best-effort: a read that fails leaves it unknown, and the clock read is
+   * used, as it always was. shimmer-host-core reads the status in its
+   * handshake for the same purpose.
+   */
+  private async _learnClockSet(link: number): Promise<void> {
+    if (this._timeline.clockSet !== null || !this._link.isCurrent(link)) return;
+    try {
+      await this.getStatus();
+    } catch (e) {
+      this._log('getRtcTime: status not read; the clock read is used as it is', e);
+    }
   }
 
   /**
@@ -1090,6 +1113,8 @@ export class Shimmer3Client extends BaseShimmerClient {
     cmd.set(msToRtcBytesLE(unixMs), 1);
     await this._writeExpectingAck(cmd, SHIMMER3_DEFAULTS.ACK_TIMEOUT_MS, link);
     this._timeline.clearAnchor();
+    // Set now, whatever the last status said: a clock read after this anchors a stream.
+    this._timeline.setClockSet(true);
     this._emitStatus('RWC set');
   }
 
@@ -1503,6 +1528,8 @@ export class Shimmer3Client extends BaseShimmerClient {
   ): Promise<Shimmer3DeviceStatus> {
     const rsp = await this._readInstream('status', timeoutMs);
     const status = parseShimmer3StatusBytes(rsp.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES));
+    // A clock never set anchors no stream (StreamTimeline.setClockSet)
+    this._timeline.setClockSet(status.rtcSet);
     this._emitStatus(
       `Status: docked=${status.docked} sensing=${status.sensing} ` +
         `logging=${status.sdLogging} streaming=${status.streaming} ` +
@@ -1654,6 +1681,9 @@ export class Shimmer3Client extends BaseShimmerClient {
    */
   private _maybeEmitDeviceStatus(msg: Uint8Array): void {
     if (msg[0] !== OPCODES.INSTREAM_CMD_RESPONSE || msg[1] !== OPCODES.STATUS_RESPONSE) return;
+    const status = parseShimmer3StatusBytes(msg.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES));
+    // A push says whether the clock is set as well as a read does
+    this._timeline.setClockSet(status.rtcSet);
     // Somebody's answer, not news: getStatus reports it to its own caller.
     // Cleared here, as the reply goes past, so that a push right behind it in
     // the same read is still reported.
@@ -1663,9 +1693,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     }
     if (!this.onDeviceStatus) return;
     try {
-      this.onDeviceStatus(
-        parseShimmer3StatusBytes(msg.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES)),
-      );
+      this.onDeviceStatus(status);
     } catch (e) {
       // `drainByteStream`'s onMessage must not throw (core/framing.ts).
       this._log('onDeviceStatus handler error', e);

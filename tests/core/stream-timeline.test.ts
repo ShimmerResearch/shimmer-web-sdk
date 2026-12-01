@@ -802,6 +802,79 @@ describe('rwc-estimated: placed by the packet with the least delay (DEV-1646)', 
   });
 });
 
+describe('a clock the status says was never set (RTC set, status byte 0 bit 2)', () => {
+  /* A Shimmer3 straight after a reset: its clock counts from the reset, so a
+     read of it is the time since then and a stream placed by it reads 1970.
+     The status says so, and the read then anchors nothing. */
+  const sinceReset = 1_166_269; // ms: what B8B6's clock read, 19 minutes after a reset
+  const ticks = BigInt(Math.round(sinceReset * TICKS_PER_MS));
+  const HOST = 1_796_128_818_000;
+
+  it('places the stream on this host’s clock, as with no read at all', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { rttMs: 20, aligned: false });
+    t.setClockSet(false);
+    // Said before the first sample, so a host can label its time axis.
+    expect(t.state.source).toBe('host');
+    const first = t.stamp(5000, HOST + 130, HOST + 110);
+    expect(first.source).toBe('host');
+    // The host anchor's moment: the sample taken as now, when it was decoded.
+    expect(first.unixMs).toBe(HOST + 130);
+    // Not an estimate, so nothing is held.
+    expect(first.provisional).toBe(false);
+    expect(t.settling).toBe(false);
+    expect(t.anchored).toBe(true);
+    const next = t.stamp(5000 + 640, HOST + 150);
+    expect(next.unixMs!).toBeCloseTo(HOST + 130 + 640 / TICKS_PER_MS, 3);
+  });
+
+  it('applies to the exact anchor too', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: true });
+    t.setClockSet(false);
+    const first = t.stamp(Number(ticks % BigInt(MOD24)), HOST + 50);
+    expect(first.source).toBe('host');
+    expect(first.unixMs).toBe(HOST + 50);
+  });
+
+  it('uses the read when the status says it is set, or has not said', () => {
+    for (const set of [true, null]) {
+      const t = new StreamTimeline();
+      t.anchorToRwc(ticks, HOST, { aligned: false });
+      t.setClockSet(set);
+      expect(t.clockSet).toBe(set);
+      const s = t.stamp(5000, HOST + 60, HOST + 60);
+      expect(s.source).toBe('rwc-estimated');
+      expect(s.provisional).toBe(true);
+    }
+  });
+
+  it('is the device’s, so it outlasts a stream, and a clock set since makes the read count', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: false });
+    t.setClockSet(false);
+    t.stamp(5000, HOST + 30);
+    t.reset();
+    expect(t.clockSet).toBe(false);
+    expect(t.stamp(9000, HOST + 5000).source).toBe('host');
+    // The clock is set, and read again: the next stream is the device's.
+    t.setClockSet(true);
+    t.anchorToRwc(BigInt(Math.round(HOST * TICKS_PER_MS)), HOST + 6000, { aligned: false });
+    t.reset();
+    expect(t.stamp(20_000, HOST + 7000, HOST + 7000).source).toBe('rwc-estimated');
+  });
+
+  it('does not move a stream already placed', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: true });
+    const placed = t.stamp(Number(ticks % BigInt(MOD24)), HOST + 50);
+    t.setClockSet(false);
+    const next = t.stamp(Number((ticks + 640n) % BigInt(MOD24)), HOST + 70);
+    expect(next.source).toBe('rwc-aligned');
+    expect(next.unixMs!).toBeCloseTo(placed.unixMs! + 640 / TICKS_PER_MS, 3);
+  });
+});
+
 describe('host anchoring (the Consensys method)', () => {
   it('takes the first sample as now, then follows the device clock', () => {
     const t = new StreamTimeline();

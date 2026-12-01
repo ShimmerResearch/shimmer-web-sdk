@@ -60,6 +60,14 @@
  * (`SystemTimestampPlot.java:19-42`). It is the fallback rather than the
  * default because it inherits the host's clock error rather than the sensor's,
  * and a sensor whose clock is set is the better reference for its own data.
+ *
+ * A clock that was never set is no reference at all. It counts from the
+ * device's last reset, so a read of it says how long the device has been on,
+ * and samples placed by it land in 1970. When the device's status says so
+ * ("RTC set", status byte 0 bit 2; {@link StreamTimeline.setClockSet}), a
+ * clock read anchors nothing and the stream is placed by `host` instead, as if
+ * no read had been made. That applies to the exact anchor as much as the
+ * estimate. shimmer-host-core has the same rule.
  */
 
 /** The sample counter's frequency, on every Shimmer3-family device. */
@@ -377,6 +385,11 @@ export class StreamTimeline {
    * zero or less, and taken by {@link settle}.
    */
   private _owedShiftMs = 0;
+  /**
+   * What the device's status last said of its real-world clock: whether it
+   * has been set, or `null` when no status has said. See {@link setClockSet}.
+   */
+  private _clockSet: boolean | null = null;
 
   constructor(opts: StreamTimelineOptions = {}) {
     this._bits = opts.timestampBits ?? 24;
@@ -573,6 +586,42 @@ export class StreamTimeline {
    * A client checks this before spending a round trip on the clock: one reading
    * serves every stream of a session.
    */
+  /**
+   * Tell the timeline whether the device's real-world clock has been set: the
+   * status's "RTC set" bit (status byte 0 bit 2), `true` after a host sets the
+   * clock, or `null` when it is not known (a new link, before any status).
+   *
+   * A clock never set does not anchor a stream. It counts from the device's
+   * last reset, so a reading of it is the time since then, not the time of
+   * day, and a stream placed by it would read 1970. With `false`, a clock read
+   * — exact or estimated — is passed over when the next stream's first sample
+   * binds, and that stream is placed on this host's clock (`host`), as it is
+   * when no read was made. `null` uses the read, as a timeline always has.
+   *
+   * Kept across {@link reset}: it is the device's, not the stream's. A stream
+   * already placed is not moved. shimmer-host-core's rule is the same
+   * (`set_timeline_rtc_set`).
+   */
+  setClockSet(set: boolean | null): void {
+    this._clockSet = set;
+  }
+
+  /** Whether the device's clock has been set, as last told; `null` when not known. */
+  get clockSet(): boolean | null {
+    return this._clockSet;
+  }
+
+  /** The source a request places a stream by: none of the device's clock if it was never set. */
+  private _sourceOf(kind: PendingAnchor['kind']): TimelineSource {
+    return kind !== 'host' && this._clockSet === false ? 'host' : kind;
+  }
+
+  /** What will place the next stream, before a sample has: see {@link state}. */
+  private _requestedSource(): TimelineSource | null {
+    const kind = this._pending?.kind ?? this._request?.kind;
+    return kind === undefined ? null : this._sourceOf(kind);
+  }
+
   get hasAnchorRequest(): boolean {
     return this._request !== null;
   }
@@ -843,11 +892,20 @@ export class StreamTimeline {
    * arrival, and starts settling (see {@link settling}) — when the sample has
    * an arrival time to judge its delay by. Without one it binds as it always
    * has. Every other anchor binds at `hostMs`.
+   *
+   * A clock read of a clock never set ({@link setClockSet}) binds as a host
+   * anchor would: this sample taken as now, the stream carried forward by the
+   * device's counter.
    */
   private _resolveAnchor(unwrapped: number, hostMs?: number, arrivalMs?: number): void {
     const pending = this._pending;
     if (!pending) return;
     this._pending = null;
+    if (this._sourceOf(pending.kind) === 'host' && pending.kind !== 'host') {
+      const at = hostMs ?? pending.hostMs;
+      this._anchor = this._bind({ kind: 'host', hostMs: at, uncertaintyMs: 0 }, unwrapped, at);
+      return;
+    }
     if (pending.kind === 'rwc-estimated' && arrivalMs !== undefined) {
       this._anchor = this._bind(pending, unwrapped, arrivalMs);
       if (!this._anchor) return;
@@ -948,7 +1006,7 @@ export class StreamTimeline {
        placement this exists to correct. */
     const placed = this._settling ? null : this._anchor;
     return {
-      source: this._anchor?.source ?? this._pending?.kind ?? this._request?.kind ?? null,
+      source: this._anchor?.source ?? this._requestedSource(),
       anchorHostMs: placed?.hostMs ?? null,
       anchorUnixMs: placed?.unixMs ?? null,
       anchorUncertaintyMs: placed?.uncertaintyMs ?? 0,

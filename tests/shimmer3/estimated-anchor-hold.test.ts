@@ -79,14 +79,28 @@ async function settled<T>(p: Promise<T>, ms = 5000): Promise<T> {
  * packet n is decoded when packet n + 1 arrives - but the estimated anchor
  * judges it by its own arrival.
  */
-async function streamingAfterClockRead(opts: { readClock?: boolean } = {}) {
+async function streamingAfterClockRead(opts: { readClock?: boolean; clockSet?: boolean } = {}) {
   const t = new LoopbackTransport({ capabilities: { framed: false }, deviceName: 'Shimmer3-TEST' });
+  /* What the device says in its status: docked, and RTC set (0x04) unless
+     told otherwise. Its clock is set by SET_RWC. */
+  const device = { clockSet: opts.clockSet ?? true, statusReads: 0 };
   t.setOnWrite((bytes, tr) => {
     replyHandshake(bytes, tr);
     const op = bytes[0];
     if (op === OPCODES.INQUIRY_COMMAND) setTimeout(() => tr.notify([ACK, ...INQUIRY_MSG]), 0);
     else if (op === OPCODES.GET_RWC_COMMAND) setTimeout(() => tr.notify([ACK, ...RWC]), 0);
     else if (op === OPCODES.START_STREAMING_COMMAND) setTimeout(() => tr.notify([ACK]), 0);
+    else if (op === OPCODES.GET_STATUS_COMMAND) {
+      device.statusReads++;
+      const s0 = 0x01 | (device.clockSet ? 0x04 : 0);
+      setTimeout(
+        () => tr.notify([ACK, OPCODES.INSTREAM_CMD_RESPONSE, OPCODES.STATUS_RESPONSE, s0]),
+        0,
+      );
+    } else if (op === OPCODES.SET_RWC_COMMAND) {
+      device.clockSet = true;
+      setTimeout(() => tr.notify([ACK]), 0);
+    }
   });
   const client = new Shimmer3Client({ debug: false, transport: t });
   await client.connect();
@@ -130,7 +144,7 @@ async function streamingAfterClockRead(opts: { readClock?: boolean } = {}) {
     for (let n = 1; n <= last; n++) best = Math.min(best, key(n));
     return best - key(0);
   };
-  return { t, client, events, frames, arrive, arrivals, offset, expectedShift };
+  return { t, client, device, events, frames, arrive, arrivals, offset, expectedShift };
 }
 
 /** Each packet's delay: the first two 60 ms late, catching up to 10 ms by the sixth. */
@@ -244,5 +258,47 @@ describe('Shimmer3Client: a stream placed by its fastest packet', () => {
     /* Unchanged by DEV-1646: the host anchor still takes the moment the first
        packet was decoded, which is when packet 1 arrived, not packet 0. */
     expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[1]);
+  });
+});
+
+describe('Shimmer3Client: a clock never set anchors nothing', () => {
+  it('reads the status after a clock read, and places a never-set clock’s stream on the host', async () => {
+    // A unit straight after a reset: its clock reads the time since then.
+    const s = await streamingAfterClockRead({ clockSet: false });
+    expect(s.device.statusReads).toBe(1);
+    expect(s.client.timelineState.source).toBe('host');
+    s.arrive(0, 60);
+    s.arrive(1, 60);
+    // Given out at once: a host anchor settles nothing.
+    expect(s.frames).toHaveLength(1);
+    expect(s.client.timelineState.settling).toBe(false);
+    // Placed as a host anchor places it, not in 1970.
+    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[1]);
+  });
+
+  it('reads the status once a link, not at every clock read', async () => {
+    const s = await streamingAfterClockRead();
+    expect(s.device.statusReads).toBe(1);
+    expect(s.client.timelineState.source).toBe('rwc-estimated');
+    await settled(s.client.stopStreaming());
+    await settled(s.client.getRtcTime());
+    expect(s.device.statusReads).toBe(1);
+  });
+
+  it('takes a clock set since as set, with no status read to say so', async () => {
+    const s = await streamingAfterClockRead({ clockSet: false });
+    await settled(s.client.stopStreaming());
+    await settled(s.client.setRtcTime(Date.UTC(2026, 11, 1, 12)));
+    await settled(s.client.getRtcTime());
+    expect(s.device.statusReads).toBe(1);
+    expect(s.client.timelineState.source).toBe('rwc-estimated');
+  });
+
+  it('forgets it when the link ends: the next link may be another device', async () => {
+    const s = await streamingAfterClockRead({ clockSet: false });
+    s.t.emitDisconnect(new Error('link lost'));
+    expect(
+      (s.client as unknown as { _timeline: { clockSet: boolean | null } })._timeline.clockSet,
+    ).toBeNull();
   });
 });

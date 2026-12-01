@@ -175,6 +175,12 @@ This project follows [Semantic Versioning](https://semver.org/).
     - **BLE was not run** through the SDK, which needs Chrome and a person to pick the device. shimmer-host-core's bench check of the same rule ran over BLE on 67A0 and A615.
   - Version 0.5.39, which includes 0.5.34 to 0.5.38 (DEV-1631, DEV-1635, DEV-1637, DEV-1636, DEV-1633). Not vendored here; no release is meant to follow on its own.
 
+- **A clock that was never set no longer places a stream** (DEV-1646). **This changes the output:** a Shimmer3 or Shimmer3R whose status says its real-world clock was never set ("RTC set", status byte 0 bit 2) had its stream placed by that clock after `getRtcTime`. That clock counts from the device's last reset, so `Timestamp_Unix` read 1970 plus the time since. Such a stream is now placed on the host's clock (`host`), as it is with no clock read, and `timelineState.source` says so before the first sample.
+  - **The rule is shimmer-host-core's** (`set_timeline_rtc_set`): every status the device reports, read or pushed, says whether the clock is set, and a clock write (`setRtcTime`) sets it. A status that hasn't said leaves the clock read in use. `StreamTimeline.setClockSet()` and `clockSet` take it. The rule applies to the exact anchor as well as the estimate. A stream already placed is not moved.
+  - **`getRtcTime` reads the status** once per link, after the clock, when no status has said yet. shimmer-host-core reads it in its handshake. On firmware without the status command, or if the read fails, nothing changes.
+  - **Found on the bench:** after a reset, two Base6 Shimmer3s (RN42 units, on 1 Dec 2026) read about 19 minutes after 1970.
+  - Version 0.5.40. Not vendored here; no release is meant to follow on its own.
+
 - **SD Logging's Start-up and Duration subgroups are filled.** They were declared with the field schema and never had a field, so a host drew two empty panels. Start-up holds Start Logging On Button Press and Single-Touch Start, Duration the two experiment-length fields.
 - **The TCXO is no longer in the field schema.** No LogAndStream build supports it and the firmware clears ExperimentConfig1 bit 4 when it takes a configuration (`ShimConfig_checkAndCorrectConfig`, `#if !IS_SUPPORTED_TCXO`). `applyTcxoRule(image, layout)` clears it the same way, so a host writes what the sensor reads back.
 
