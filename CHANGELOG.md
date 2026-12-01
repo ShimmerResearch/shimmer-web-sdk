@@ -183,6 +183,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Found on the bench:** after a reset, two Base6 Shimmer3s (RN42 units, on 1 Dec 2026) read about 19 minutes after 1970.
   - Version 0.5.40. Not vendored here; no release is meant to follow on its own.
 
+- **A host-anchored stream is placed at its first packet's arrival, not its decoding** (DEV-1646). **This changes the output:** a stream placed on this host's clock (`host`) now starts when its first packet arrived. That covers a stream with no clock read, a clock never set, or firmware without the clock command, on a Shimmer3 or a Shimmer3R. Its `Timestamp_Unix` moves earlier by however long that packet waited to be decoded.
+  - **Why:** both clients decode a packet only once the next one's preamble is in. So "now" for the first sample was up to a sample period after its packet arrived: 19.5 ms at 51.2 Hz, about 98 ms at 10.24 Hz, a second at 1 Hz, and none when the next packet came in the same read. On the bench (classic Bluetooth), the decode came a median 8 to 23 ms after the packet's last byte.
+  - **The others:** the Java driver stamps a packet with its first byte's arrival (`ShimmerBluetooth.processDataPacket`), so Consensys's `System_Timestamp_Plot` starts there. shimmer-host-core stamps it with the read that carried it. This SDK was the only one placing it later, and now matches.
+  - **How:** the host anchor takes the arrival time the clients already pass to `StreamTimeline.stamp()` (`arrivalMs`) for the estimated anchor. A caller that passes no arrival time sees no change. The exact anchor is unaffected: the host's time only chooses its wrap.
+  - Version 0.5.41. Not vendored here; no release is meant to follow on its own.
+
 - **SD Logging's Start-up and Duration subgroups are filled.** They were declared with the field schema and never had a field, so a host drew two empty panels. Start-up holds Start Logging On Button Press and Single-Touch Start, Duration the two experiment-length fields.
 - **The TCXO is no longer in the field schema.** No LogAndStream build supports it and the firmware clears ExperimentConfig1 bit 4 when it takes a configuration (`ShimConfig_checkAndCorrectConfig`, `#if !IS_SUPPORTED_TCXO`). `applyTcxoRule(image, layout)` clears it the same way, so a host writes what the sensor reads back.
 
