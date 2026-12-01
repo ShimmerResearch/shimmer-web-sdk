@@ -783,12 +783,20 @@ describe('rwc-estimated: placed by the packet with the least delay (DEV-1646)', 
     expect(t.state.anchorHostMs).toBeCloseTo(sampled(0) + 8, 3);
   });
 
-  it('leaves a host anchor at the moment the first packet was decoded', () => {
-    // The arrival is the estimated anchor's alone; the host anchor is as it was.
+  it('places a host-anchored stream at the first packet’s arrival, not its decoding', () => {
+    /* The Consensys method: the first sample happened when its packet came,
+       as the Java driver and shimmer-host-core stamp it. Decoded a period
+       later, the whole stream would sit that much late. */
     const t = new StreamTimeline();
     t.anchorToHost(MID);
     const s = t.stamp(C0, sampled(0) + 30, sampled(0) + 8);
-    expect(s.unixMs).toBe(sampled(0) + 30);
+    expect(s.unixMs).toBe(sampled(0) + 8);
+    const next = t.stamp(C0 + PERIOD_TICKS, sampled(1) + 40, sampled(1) + 9);
+    expect(next.unixMs!).toBeCloseTo(sampled(0) + 8 + PERIOD_MS, 3);
+    // Without an arrival time, the host time is the arrival, as before.
+    const old = new StreamTimeline();
+    old.anchorToHost(MID);
+    expect(old.stamp(C0, sampled(0) + 30).unixMs).toBe(sampled(0) + 30);
   });
 
   it('holds an invalid zero inside the window without letting it close the window', () => {
@@ -818,14 +826,14 @@ describe('a clock the status says was never set (RTC set, status byte 0 bit 2)',
     expect(t.state.source).toBe('host');
     const first = t.stamp(5000, HOST + 130, HOST + 110);
     expect(first.source).toBe('host');
-    // The host anchor's moment: the sample taken as now, when it was decoded.
-    expect(first.unixMs).toBe(HOST + 130);
+    // The host anchor's moment: the sample taken as now, when its packet arrived.
+    expect(first.unixMs).toBe(HOST + 110);
     // Not an estimate, so nothing is held.
     expect(first.provisional).toBe(false);
     expect(t.settling).toBe(false);
     expect(t.anchored).toBe(true);
     const next = t.stamp(5000 + 640, HOST + 150);
-    expect(next.unixMs!).toBeCloseTo(HOST + 130 + 640 / TICKS_PER_MS, 3);
+    expect(next.unixMs!).toBeCloseTo(HOST + 110 + 640 / TICKS_PER_MS, 3);
   });
 
   it('applies to the exact anchor too', () => {

@@ -55,9 +55,12 @@
  * rule is the firmware doc's (log-and-stream-common
  * `docs/SHIMMER3_TIMEKEEPING.md` §7.1), and shimmer-host-core has it too.
  *
- * `host` is the Consensys method: the host's own clock at the first packet,
- * carried forward by the device's counter
- * (`SystemTimestampPlot.java:19-42`). It is the fallback rather than the
+ * `host` is the Consensys method: the host's own clock when the first packet
+ * arrived, carried forward by the device's counter
+ * (`SystemTimestampPlot.java:19-42`). The arrival, not the moment the packet
+ * was decoded, which can be a sample period later: the Java driver stamps a
+ * packet with its first byte's arrival (`ShimmerBluetooth.processDataPacket`),
+ * and shimmer-host-core with the read that carried it. It is the fallback rather than the
  * default because it inherits the host's clock error rather than the sensor's,
  * and a sensor whose clock is set is the better reference for its own data.
  *
@@ -678,8 +681,8 @@ export class StreamTimeline {
    * @param arrivalMs When the read that carried the packet's last byte arrived,
    *   for a client that knows it and decodes later — both clients here decode a
    *   packet only once the next one is in, up to a sample period after it
-   *   arrived. An estimated anchor judges each packet's delay by it (DEV-1646);
-   *   nothing else does, so a host anchor still binds at `hostMs`. Defaults to
+   *   arrived. A host anchor binds the stream's first sample at it, and an
+   *   estimated anchor judges each packet's delay by it (DEV-1646). Defaults to
    *   `hostMs`.
    * @returns the sample's place on the timeline, or, for a packet whose counter
    *   field is an invalid `0x000000`, the previous sample's place with
@@ -891,19 +894,22 @@ export class StreamTimeline {
    * An estimated anchor binds to this first sample only provisionally, by its
    * arrival, and starts settling (see {@link settling}) — when the sample has
    * an arrival time to judge its delay by. Without one it binds as it always
-   * has. Every other anchor binds at `hostMs`.
+   * has.
    *
-   * A clock read of a clock never set ({@link setClockSet}) binds as a host
-   * anchor would: this sample taken as now, the stream carried forward by the
-   * device's counter.
+   * A host anchor takes this sample as having happened when its packet
+   * arrived, and the stream is carried forward from there by the device's
+   * counter. So does a clock read of a clock never set ({@link setClockSet}).
+   * An exact anchor binds at `hostMs`, which only chooses its wrap.
    */
   private _resolveAnchor(unwrapped: number, hostMs?: number, arrivalMs?: number): void {
     const pending = this._pending;
     if (!pending) return;
     this._pending = null;
-    if (this._sourceOf(pending.kind) === 'host' && pending.kind !== 'host') {
-      const at = hostMs ?? pending.hostMs;
-      this._anchor = this._bind({ kind: 'host', hostMs: at, uncertaintyMs: 0 }, unwrapped, at);
+    if (this._sourceOf(pending.kind) === 'host') {
+      const at = arrivalMs ?? hostMs ?? pending.hostMs;
+      const request: PendingAnchor =
+        pending.kind === 'host' ? pending : { kind: 'host', hostMs: at, uncertaintyMs: 0 };
+      this._anchor = this._bind(request, unwrapped, at);
       return;
     }
     if (pending.kind === 'rwc-estimated' && arrivalMs !== undefined) {

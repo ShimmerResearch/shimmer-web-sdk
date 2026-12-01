@@ -255,9 +255,9 @@ describe('Shimmer3Client: a stream placed by its fastest packet', () => {
     expect(s.frames).toHaveLength(1);
     expect(s.client.timelineState.source).toBe('host');
     expect(s.client.timelineState.settling).toBe(false);
-    /* Unchanged by DEV-1646: the host anchor still takes the moment the first
-       packet was decoded, which is when packet 1 arrived, not packet 0. */
-    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[1]);
+    /* The host anchor takes the first packet's arrival, not the moment it was
+       decoded, which is when packet 1 arrived. */
+    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[0]);
   });
 });
 
@@ -272,8 +272,8 @@ describe('Shimmer3Client: a clock never set anchors nothing', () => {
     // Given out at once: a host anchor settles nothing.
     expect(s.frames).toHaveLength(1);
     expect(s.client.timelineState.settling).toBe(false);
-    // Placed as a host anchor places it, not in 1970.
-    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[1]);
+    // Placed as a host anchor places it, at the first packet's arrival, not in 1970.
+    expect(s.frames[0].get(UNIX_TIMESTAMP_NAME, 'cal')!.value).toBe(s.arrivals[0]);
   });
 
   it('reads the status once a link, not at every clock read', async () => {

@@ -108,13 +108,15 @@ async function shimmer3StreamingAfterClockRead(clockSet = true) {
   };
 
   const base = Date.now() + 100;
+  const arrivals: number[] = [];
   const arrive = (n: number, delayMs: number): void => {
     vi.advanceTimersByTime(Math.max(0, base + n * PERIOD_MS + delayMs - Date.now()));
+    arrivals[n] = Date.now();
     t.notify(packet(n));
   };
   /** The status the firmware pushes on docking, behind the in-stream ACK prefix. */
   const push = (): void => t.notify([ACK, INSTREAM, STATUS, STREAMING_DOCKED]);
-  return { client, events, unix, device, arrive, push };
+  return { client, events, unix, device, arrive, arrivals, push };
 }
 
 afterEach(() => {
@@ -151,6 +153,8 @@ describe('Shimmer3RClient on a Shimmer3: held frames and replies in the stream',
     [60, 60, 45].forEach((delay, n) => s.arrive(n, delay));
     // Given out as they are decoded: nothing to settle.
     expect(s.events).toEqual(['frame 0', 'frame 1']);
+    // At packet 0's arrival, though it was decoded when packet 1 came.
+    expect(s.unix[0]).toBe(s.arrivals[0]);
     expect(s.client.timelineState.settling).toBe(false);
   });
 
