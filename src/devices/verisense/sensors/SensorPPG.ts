@@ -4,8 +4,12 @@ import { OP_IDX } from '../constants.js';
 import { formatVerisenseFirmwareVersion, type VerisenseFirmwareVersion } from '../protocolUtils.js';
 import {
   VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
+  VERISENSE_PPG_SMP_AVE,
+  VERISENSE_PPG_SR_HZ,
   supportsVerisenseHubPpgChannels,
   verisenseHubPpgBlockChannels,
+  verisenseHubPpgBothPds,
+  verisenseHubPpgFwControl,
   verisenseHubPpgRateHz,
   type VerisenseHubPpgChannel,
   type VerisenseHubPpgLedCounts,
@@ -42,6 +46,15 @@ export interface PPGSample {
    * {@link leds}. Set on every hub sample.
    */
   ledCounts?: VerisenseHubPpgLedCounts;
+  /**
+   * 2nd-generation hub PPG with `PPG_BOTH_PDS` (DEV-1629, firmware 2.2.0 or
+   * later): each enabled channel's second photodiode, by name, as signed
+   * 24-bit values: green on PD3, IR and red on PD1
+   * ({@link VERISENSE_HUB_PPG_PHOTODIODES}). {@link ledCounts} keeps the first,
+   * the one gain control regulates. The second is not regulated and can read
+   * full scale. Absent without the bit.
+   */
+  secondPdCounts?: VerisenseHubPpgLedCounts;
 }
 
 export type PPGChannel = 'RED' | 'IR' | 'GREEN' | 'BLUE';
@@ -150,11 +163,6 @@ export class SensorPPG extends SensorBase {
   private readonly adcBitShift = [2 ** 7, 2 ** 6, 2 ** 5, 2 ** 4];
   adcResolutionIndex = 0; // 0..3
 
-  /** PPG_SR code → base sampling rate in Hz (op byte PPG_MODE_CONFIG2 bits 4:2). */
-  private readonly PPG_SR_HZ = [50, 100, 200, 400, 800, 1000, 1600, 3200];
-  /** SMP_AVE code → FIFO sample-averaging factor (op byte PPG_FIFO_CONFIG bits 7:5). */
-  private readonly SMP_AVE_FACTOR = [1, 2, 4, 8, 16, 32, 32, 32];
-
   constructor() {
     super();
     this.samplingRateHz = DEFAULT_SAMPLING_RATE_HZ;
@@ -198,6 +206,27 @@ export class SensorPPG extends SensorBase {
     return verisenseHubPpgBlockChannels(this.opConfig, this.firmwareVersion);
   }
 
+  /**
+   * True in hub mode when the applied config runs the PPG under the firmware's
+   * control on the reported firmware (DEV-1624, `PPG_FW_CONTROL`): the rate is
+   * then `PPG_SR` / `SMP_AVE` as the firmware steps it down, up to 200 Hz, and
+   * there is no algorithm output (id 8). The block layout is unchanged. Unknown
+   * firmware gives false.
+   */
+  get fwPpgControl(): boolean {
+    return this.hubMode && verisenseHubPpgFwControl(this.opConfig, this.firmwareVersion);
+  }
+
+  /**
+   * True in hub mode when each sample carries both photodiodes of each enabled
+   * channel under the applied config on the reported firmware (DEV-1629,
+   * `PPG_BOTH_PDS`): the second ones arrive in {@link PPGSample.secondPdCounts}.
+   * Unknown firmware gives false.
+   */
+  get bothPhotodiodes(): boolean {
+    return this.hubMode && verisenseHubPpgBothPds(this.opConfig, this.firmwareVersion);
+  }
+
   setAdcResolutionIndex(i: number): void {
     if (i >= 0 && i <= 3) this.adcResolutionIndex = i;
   }
@@ -233,6 +262,10 @@ export class SensorPPG extends SensorBase {
    * from the length, decoded as unsigned words exactly as they always were,
    * with a warning (see {@link onLegacyHubColumns}).
    *
+   * With `PPG_BOTH_PDS` on 2.2.0 or later ({@link bothPhotodiodes}, DEV-1629)
+   * each enabled channel carries two values, its first photodiode then its
+   * second, so a sample is 6 bytes per channel.
+   *
    * A block the configuration cannot account for is counted in
    * {@link hubBlockErrors}: one with no channel enabled yields no samples, and
    * one whose count does not match its length yields the whole samples it
@@ -245,7 +278,14 @@ export class SensorPPG extends SensorBase {
     const channels = this.hubChannels;
 
     if (!supportsVerisenseHubPpgChannels(this.firmwareVersion)) {
-      const out = this.decodeHubSamples(bytes, 0, Math.floor(bytes.length / 9), channels, u24le);
+      const out = this.decodeHubSamples(
+        bytes,
+        0,
+        Math.floor(bytes.length / 9),
+        channels,
+        false,
+        u24le,
+      );
       if (out.length && !this.legacyHubColumnsSeen) {
         this.legacyHubColumnsSeen = true;
         this.onLegacyHubColumns?.(VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING);
@@ -267,17 +307,18 @@ export class SensorPPG extends SensorBase {
       return [];
     }
 
-    const bytesPerSample = channels.length * 3;
+    const both = this.bothPhotodiodes;
+    const bytesPerSample = channels.length * 3 * (both ? 2 : 1);
     const count = bytes[0];
     const expected = 1 + count * bytesPerSample;
     if (expected !== bytes.length) {
       this.hubBlockError(
         `hub PPG block of ${bytes.length} bytes, expected ${expected} for ` +
-          `${count} samples of ${channels.join('+')}`,
+          `${count} samples of ${channels.join('+')}${both ? ', both photodiodes' : ''}`,
       );
     }
     const whole = Math.floor((bytes.length - 1) / bytesPerSample);
-    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels, i24le);
+    return this.decodeHubSamples(bytes, 1, Math.min(count, whole), channels, both, i24le);
   }
 
   private decodeHubSamples(
@@ -285,17 +326,23 @@ export class SensorPPG extends SensorBase {
     start: number,
     n: number,
     channels: readonly VerisenseHubPpgChannel[],
+    both: boolean,
     read: (bytes: Uint8Array, off: number) => number,
   ): PPGSample[] {
-    const bytesPerSample = channels.length * 3;
+    const perChannel = both ? 2 : 1;
+    const bytesPerSample = channels.length * 3 * perChannel;
     const out: PPGSample[] = [];
     for (let i = 0; i < n; i++) {
       const base = start + i * bytesPerSample;
       const ledCounts: VerisenseHubPpgLedCounts = {};
+      const secondPdCounts: VerisenseHubPpgLedCounts = {};
       channels.forEach((ch, k) => {
-        ledCounts[ch] = read(bytes, base + 3 * k);
+        const off = base + 3 * perChannel * k;
+        ledCounts[ch] = read(bytes, off);
+        if (both) secondPdCounts[ch] = read(bytes, off + 3);
       });
       const sample: PPGSample = { ledCounts };
+      if (both) sample.secondPdCounts = secondPdCounts;
       const { GREEN, IR, RED } = ledCounts;
       if (GREEN !== undefined && IR !== undefined && RED !== undefined) {
         sample.leds = [GREEN, IR, RED];
@@ -405,8 +452,10 @@ export class SensorPPG extends SensorBase {
 
   private updateSamplingRate(): void {
     if (this.hubMode) {
-      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2. Not the
-      // 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612).
+      // Hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, not the
+      // 1st-gen PPG_SR / SMP_AVE rule below (DEV-1612). When the firmware runs
+      // the PPG (PPG_FW_CONTROL, DEV-1624) it is that rule again, stepped down
+      // to at most 200 Hz as the firmware does it.
       this.samplingRateHz = verisenseHubPpgRateHz(this.opConfig, this.firmwareVersion);
       return;
     }
@@ -419,8 +468,8 @@ export class SensorPPG extends SensorBase {
 
     const srCode = ((op[OP_IDX.PPG_MODE_CONFIG2] ?? 0) >> 2) & 0x07;
     const smpAveCode = ((op[OP_IDX.PPG_FIFO_CONFIG] ?? 0) >> 5) & 0x07;
-    const baseHz = this.PPG_SR_HZ[srCode];
-    const aveFactor = this.SMP_AVE_FACTOR[smpAveCode] ?? 1;
+    const baseHz = VERISENSE_PPG_SR_HZ[srCode];
+    const aveFactor = VERISENSE_PPG_SMP_AVE[smpAveCode] ?? 1;
 
     // The MAX86xxx averages SMP_AVE samples into one FIFO entry, so the streamed
     // output rate is the base PPG_SR divided by the averaging factor.

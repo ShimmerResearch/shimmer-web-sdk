@@ -252,3 +252,78 @@ export function deriveLis2dw12ConfigOnEnableChange(opts: {
     highPerformance: false,
   };
 }
+
+// ---------------------------------------------------------------------------
+// MPU9x50 — Shimmer3 gyroscope (and its own accelerometer)
+// ---------------------------------------------------------------------------
+//
+// Ported from `SensorMPU9X50.setMPU9150GyroAccelRateFromFreq`,
+// `setDefaultMpu9150GyroSensorConfig` and `checkLowPowerGyro`
+// (Shimmer-Java-Android-API `ShimmerDriver/.../sensors/mpu9x50/SensorMPU9X50.java`,
+// master). ConfigSetupByte1 holds the chip's sample-rate divider, off its 8 kHz
+// gyro output (LogAndStream leaves the digital low-pass filter off), and the
+// driver never lets a user set it: it re-derives it from the sampling rate
+// whenever the rate or the gyro changes, and on every configuration write (its
+// correction for the motion-processing channels, which LogAndStream does not
+// have). So the schema shows it read-only (DEV-1637), and a host that changes
+// the sampling rate or the gyro writes what these give.
+
+/** The divider for "low-power gyro": 255, 31.25 Hz. */
+export const MPU9X50_RATE_LOW_POWER = 0xff;
+
+/**
+ * The MPU9x50 sample-rate divider for a packet rate, as
+ * `setMPU9150GyroAccelRateFromFreq` sets it: `floor(8000 / rate - 1)`, the
+ * rate clamped to 4-8000 Hz and the divider to 255; or 255 when neither the
+ * gyro nor the MPU9x50's accelerometer is on, or in low-power mode.
+ *
+ * Like the LSM6DSV, the chip has no low-power bit: the driver reads the mode
+ * back from a divider of 255 (`checkLowPowerGyro`). Pass `lowPower`
+ * explicitly, as the stored divider says it, or leave it off.
+ *
+ * @param opts.enabled whether the gyro or the MPU9x50's accelerometer is on
+ *   (`checkIfAMpuGyroOrAccelEnabled`)
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower low-power mode, which keeps the divider at 255
+ * @returns the divider to store in ConfigSetupByte1
+ */
+export function deriveMpu9x50GyroAccelRate(opts: {
+  enabled: boolean;
+  samplingRateHz: number;
+  lowPower?: boolean;
+}): number {
+  if (!opts.enabled || opts.lowPower) return MPU9X50_RATE_LOW_POWER;
+  let hz = opts.samplingRateHz;
+  // Java's int cast of NaN is 0; its two clamps let NaN through.
+  if (Number.isNaN(hz)) return 0;
+  if (hz < 4) hz = 4;
+  else if (hz > 8000) hz = 8000;
+  return Math.min(255, Math.floor(8000 / hz - 1));
+}
+
+/**
+ * The divider to store when the gyro has just been turned on or off, as
+ * `setDefaultMpu9150GyroSensorConfig` and then the rate derivation leave it.
+ * With the MPU9x50's accelerometer off, turning the gyro on takes it out of
+ * low-power mode and turning it off puts it in; with the accelerometer on, the
+ * mode is left as it was.
+ *
+ * @param opts.gyroEnabled the gyro's state being applied
+ * @param opts.accelEnabled whether the MPU9x50's accelerometer is on
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower the current mode, from the stored divider (255)
+ */
+export function deriveMpu9x50RateOnEnableChange(opts: {
+  gyroEnabled: boolean;
+  accelEnabled?: boolean;
+  samplingRateHz: number;
+  lowPower?: boolean;
+}): number {
+  const accel = opts.accelEnabled ?? false;
+  const lowPower = accel ? (opts.lowPower ?? false) : !opts.gyroEnabled;
+  return deriveMpu9x50GyroAccelRate({
+    enabled: opts.gyroEnabled || accel,
+    samplingRateHz: opts.samplingRateHz,
+    lowPower,
+  });
+}

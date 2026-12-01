@@ -370,7 +370,15 @@ export interface SensorRuleState {
   expPower?: 0 | 1 | null;
   /** The platform, or `null` when the device has not said. */
   generation?: ShimmerGeneration | null;
-  /** The fitted board's SR id, or `null` when unknown or unreadable. */
+  /**
+   * The fitted board's SR id, or `null` when unknown or unreadable.
+   *
+   * With {@link generation} known, `null` and the blank patterns 0x00 and 0xFF
+   * mean the board's id page was read and holds no board, or could not be
+   * read: nothing that needs a board is fitted, as for the Java driver
+   * (DEV-1637). With the generation unknown as well, `null` means nothing has
+   * been read, and nothing is gated.
+   */
   boardId?: number | null;
 }
 
@@ -572,14 +580,39 @@ export function sensorAvailability(key: SensorRuleKey, state: SensorRuleState): 
           : `${label} is not available on a Shimmer3.`,
     };
   }
-  // An unknown board gates nothing: a blank daughter-card id page is a real
-  // state, and refusing every board sensor on one would be worse than useless.
-  if (state.boardId == null) return { available: true, gate: null, reason: null };
-  if (rule.boards.includes(state.boardId)) return { available: true, gate: null, reason: null };
+  /*
+   * A blank or unreadable board carries nothing that needs one (DEV-1637). The
+   * Java driver's board is then UNKNOWN (or 0x00/0xFF), which matches no
+   * sensor's list of compatible boards (ShimmerDevice.isVerCompatibleWithAnyOf),
+   * so sensorMapCheckandCorrectHwDependencies turns GSR, ExG, the bridge
+   * amplifier and the internal ADC lines off; shimmer-host-core does the same
+   * (sensor_rules.rs, `fitted`). The ADC lines are blocked here too, not only
+   * warned about: their usual 'warn' covers a real board this table does not
+   * list, which a blank page is not.
+   *
+   * Only once the device has said what it is: with the generation unknown as
+   * well, nothing has been read yet, and a host editing a configuration with no
+   * device to hand must not have every board sensor refused.
+   */
+  const blank = state.boardId == null || state.boardId === 0x00 || state.boardId === 0xff;
+  if (blank && state.boardId == null && !state.generation) {
+    return { available: true, gate: null, reason: null };
+  }
+  if (blank) {
+    return {
+      available: false,
+      gate: 'block',
+      reason:
+        `${label} needs ${rule.needs}; this sensor's board ID page is blank or could not be ` +
+        'read, so no board that has it is known to be fitted.',
+    };
+  }
+  const boardId = state.boardId as number;
+  if (rule.boards.includes(boardId)) return { available: true, gate: null, reason: null };
   return {
     available: rule.gate === 'warn',
     gate: rule.gate,
-    reason: `${label} needs ${rule.needs}; this board reports SR${state.boardId}.`,
+    reason: `${label} needs ${rule.needs}; this board reports SR${boardId}.`,
   };
 }
 

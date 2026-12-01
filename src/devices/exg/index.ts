@@ -38,6 +38,7 @@ export {
   RESPIRATION_CONTROL_LABELS,
   LEAD_OFF_DETECTION_LABELS,
   REFERENCE_ELECTRODE_OPTIONS,
+  REFERENCE_ELECTRODE_OPTIONS_BY_MODE,
 } from './registers.js';
 
 export type {
@@ -51,6 +52,7 @@ export type {
   ExgStatusBits,
   DecodedExgRegisters,
   ExgFieldName,
+  ExgReferenceMode,
 } from './registers.js';
 
 export {
@@ -62,6 +64,7 @@ export {
   LEAD_OFF_DETECTION_OPTIONS,
   RESPIRATION_FREQUENCY_OPTIONS,
   respirationPhaseOptions,
+  exgReferenceElectrodeOptions,
   exgKnobOptions,
   isExgRespirationEnabled,
   updateExgSetting,
@@ -79,6 +82,7 @@ export {
   EXG_PRESET_ARRAYS,
   exgResolutionFromSensors,
   detectExgPreset,
+  detectExgReferenceMode,
   exgPresetLabel,
 } from './presets.js';
 

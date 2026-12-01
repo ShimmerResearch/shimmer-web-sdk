@@ -55,12 +55,12 @@ import {
   LEAD_OFF_CURRENT_LABELS,
   COMPARATOR_THRESHOLD_LABELS,
   LEAD_OFF_DETECTION_LABELS,
-  REFERENCE_ELECTRODE_OPTIONS,
+  REFERENCE_ELECTRODE_OPTIONS_BY_MODE,
   RESPIRATION_FREQUENCY_LABELS,
   RESPIRATION_PHASE_32KHZ_LABELS,
   RESPIRATION_PHASE_64KHZ_LABELS,
 } from './registers.js';
-import { detectExgPreset } from './presets.js';
+import { detectExgPreset, detectExgReferenceMode } from './presets.js';
 
 // --------------------------------------------------------------------------
 // Types
@@ -201,6 +201,27 @@ export function respirationPhaseOptions(freq: number): ExgKnobOption[] {
   return indexOptions(freq === 0 ? RESPIRATION_PHASE_32KHZ_LABELS : RESPIRATION_PHASE_64KHZ_LABELS);
 }
 
+/**
+ * The reference electrodes offered for how the chips are configured, as the
+ * Java driver offers them (`ShimmerObject.checkWhichExgRefElectrodeValuesToUse`,
+ * DEV-1635): ECG Inverse Wilson CT or fixed potential, EMG fixed potential or
+ * the inverse of channel 1, test signal and respiration one option each, three
+ * unipolar inputs fixed potential or the inverse of channels 1 and 2, and every
+ * other configuration the "All" list. Until 0.5.33 the "All" list was offered
+ * whatever the mode. A value the mode does not offer is refused by
+ * {@link updateExgSetting}, as shimmer-host-core refuses it.
+ *
+ * @param enabledSensors the configuration's sensor bitmap, when the host has
+ *   it, for the driver's resolution gate; see {@link detectExgReferenceMode}.
+ */
+export function exgReferenceElectrodeOptions(
+  banks: ExgBanks,
+  enabledSensors?: number,
+): ExgKnobOption[] {
+  const mode = detectExgReferenceMode(banks.exg1, banks.exg2, enabledSensors);
+  return REFERENCE_ELECTRODE_OPTIONS_BY_MODE[mode].map((o) => ({ ...o }));
+}
+
 /** Canonical phase the desktop forces when the detection frequency changes. */
 // SensorEXG.setEXG2RespirationDetectFreq (:2622-2627): 32 kHz → PHASE_112_5
 // (REG9 value 10), 64 kHz → PHASE_157_5 (REG9 value 7).
@@ -320,7 +341,8 @@ export const EXG_KNOBS: Readonly<Record<ExgKnobField, KnobSpec>> = Object.freeze
   referenceElectrode: {
     label: 'Reference Electrode',
     banks: ['exg1'],
-    options: REFERENCE_ELECTRODE_OPTIONS,
+    // By mode, as the driver offers them (exgReferenceElectrodeOptions).
+    dynamicOptions: (b) => exgReferenceElectrodeOptions(b),
     requiresRespiration: false,
     // setEXGReferenceElectrode (SensorEXG.java:2483-2489): the value is a REG6
     // low-nibble routing code; spread its bits over the four CHIP1 RLD-input

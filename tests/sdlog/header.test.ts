@@ -336,6 +336,45 @@ describe('parseSdLogHeader — Shimmer3R (384 B)', () => {
   });
 });
 
+// DEV-1637. On a Shimmer3R, config setup byte 2 (header byte 10) bits 5-7 are
+// the second mag's (LIS3MDL) range: ShimmerSDLog.processSDLogHeader's 3R branch,
+// setAltMagRange((byteArrayInfo[10]>>5)&07), and shimmer-host-core
+// (apply_sd_header). The mag (LIS2MDL) has one range. On a Shimmer3 the same
+// bits are the mag's range, as before.
+describe('parseSdLogHeader — the Shimmer3R alt-mag range (DEV-1637)', () => {
+  const withByte10 = (hw: number, altMag: number): Uint8Array => {
+    const fwVersion: [number, number, number] = hw === 10 ? [0, 1, 0] : [0, 16, 11];
+    const b = buildSdLogHeader({
+      hw,
+      fwId: 3,
+      fwVersion,
+      signalIds: [0x00],
+      enabledSensors: hw === 10 ? undefined : BM.ACCEL_LN,
+    });
+    b[10] = (b[10] & 0x1f) | (altMag << 5);
+    return b;
+  };
+
+  it('reads byte 10 bits 5-7 as the alt-mag range on a Shimmer3R', () => {
+    for (let r = 0; r <= 3; r++) {
+      const h = parseSdLogHeader(withByte10(10, r));
+      expect(h.imuRanges.altMag, `range ${r}`).toBe(r);
+      expect(h.imuRanges.mag, `range ${r}`).toBe(0);
+    }
+    // so the alt mag's default calibration is its range's: 3421 LSB/G at range 1
+    const h = parseSdLogHeader(withByte10(10, 1));
+    expect(getDefaultCalibration('shimmer3r', 'altMag', h.imuRanges.altMag)!.calibration).toEqual(
+      getDefaultCalibration('shimmer3r', 'altMag', 1)!.calibration,
+    );
+  });
+
+  it('still reads them as the mag range on a Shimmer3', () => {
+    const h = parseSdLogHeader(withByte10(3, 3));
+    expect(h.imuRanges.mag).toBe(3);
+    expect(h.imuRanges.altMag).toBe(0);
+  });
+});
+
 describe('parseSdLogHeader — rejection paths', () => {
   it('rejects legacy SDLog 0.5.x with LEGACY_UNSUPPORTED', () => {
     expectCode(
