@@ -270,3 +270,49 @@ describe('classifyFactoryTestAckPacket', () => {
     });
   });
 });
+
+// DEV-1637: the suite is refused, unsent, on a release that does not run it
+// (shimmer3FactoryTestRefusal); before identify() nothing is known and the run
+// goes ahead.
+describe('WiredShimmerClient.runFactoryTest — the suites each release runs', () => {
+  const identity = (hardwareVersion: number, internal: number) => ({
+    mac: '000000000000',
+    hardwareVersion,
+    firmwareVersion: {
+      hardwareVersion,
+      firmwareIdentifier: 3,
+      firmwareVersionMajor: 1,
+      firmwareVersionMinor: 0,
+      firmwareVersionInternal: internal,
+    },
+    expansionBoard: null,
+  });
+  const testWrites = (t: LoopbackTransport) =>
+    t.writes
+      .map((w) => w.bytes)
+      .filter((b) => b[0] === UART_PACKET_HEADER && b[1] === UART_PACKET_CMD.WRITE);
+
+  it('refuses LED_STATES on a Shimmer3R before v1.00.031 without sending it', async () => {
+    const { t, client } = await connected({});
+    client.identity = identity(10, 30);
+    await expect(
+      client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.LED_STATES),
+    ).rejects.toMatchObject({
+      name: 'FactoryTestError',
+      reason: 'unsupported',
+    });
+    expect(testWrites(t)).toHaveLength(0);
+  });
+
+  it('runs it from v1.00.031, and on a sensor not yet identified', async () => {
+    const a = await connected({});
+    a.client.identity = identity(10, 31);
+    await expect(a.client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.LED_STATES)).resolves.toBe(
+      REPORT,
+    );
+    const b = await connected({});
+    await expect(b.client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.LED_STATES)).resolves.toBe(
+      REPORT,
+    );
+  });
+});

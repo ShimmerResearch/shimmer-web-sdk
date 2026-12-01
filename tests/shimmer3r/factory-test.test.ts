@@ -14,6 +14,7 @@ import { FactoryTestError } from '../../src/devices/factoryTest/capture.js';
 import {
   SHIMMER3_FACTORY_TEST_TYPE,
   SHIMMER3_FACTORY_TEST_TYPES,
+  shimmer3FactoryTestRefusal,
 } from '../../src/devices/shimmer3r/factoryTest.js';
 import { versionReply } from './configFirmware.js';
 
@@ -526,5 +527,103 @@ describe('FactoryTestError', () => {
     const err = new FactoryTestError('timeout', 'nope');
     expect(err).toBeInstanceOf(Error);
     expect(err.reason).toBe('timeout');
+  });
+});
+
+// DEV-1637. The firmware acknowledges a suite it does not have and prints no
+// report. LED_STATES (3) came with log-and-stream-common 4ba7da8 (DEV-395):
+// LogAndStream_Shimmer3R v1.00.031 is the first release whose common holds it
+// (v1.00.030's does not), and Shimmer3 v1.00.005 (v1.00.004's does not). MAIN,
+// LEDS and ICS run on every Shimmer3R release, and on a Shimmer3 from v1.00.003.
+// shimmer-host-core: `runs_factory_test_suite`.
+describe('the factory-test suites each release runs (DEV-1637)', () => {
+  const fw = (minor: number, internal: number) => ({ major: 1, minor, internal });
+  const s3r = (v: { major: number; minor: number; internal: number }) => ({
+    hardwareVersion: 10,
+    firmwareId: 3,
+    firmwareVersion: v,
+  });
+  const s3 = (v: { major: number; minor: number; internal: number }) => ({
+    hardwareVersion: 3,
+    firmwareId: 3,
+    firmwareVersion: v,
+  });
+  const LED_STATES = SHIMMER3_FACTORY_TEST_TYPE.LED_STATES;
+
+  it('runs LED_STATES from Shimmer3R v1.00.031 and Shimmer3 v1.00.005', () => {
+    expect(shimmer3FactoryTestRefusal(LED_STATES, s3r(fw(0, 30)))).toMatch(
+      /LED_STATES factory test needs LogAndStream_Shimmer3R v1\.00\.031 or later.*v1\.00\.030/,
+    );
+    expect(shimmer3FactoryTestRefusal(LED_STATES, s3r(fw(0, 31)))).toBeNull();
+    expect(shimmer3FactoryTestRefusal(LED_STATES, s3r(fw(1, 29)))).toBeNull();
+    expect(shimmer3FactoryTestRefusal(LED_STATES, s3(fw(0, 4)))).toMatch(/Shimmer3 v1\.00\.005/);
+    expect(shimmer3FactoryTestRefusal(LED_STATES, s3(fw(0, 5)))).toBeNull();
+  });
+
+  it('runs the other three on every Shimmer3R release and a Shimmer3 from v1.00.003', () => {
+    for (const type of [0, 1, 2]) {
+      expect(shimmer3FactoryTestRefusal(type, s3r({ major: 0, minor: 0, internal: 2 }))).toBeNull();
+      expect(shimmer3FactoryTestRefusal(type, s3(fw(0, 2)))).toMatch(/v1\.00\.003/);
+      expect(shimmer3FactoryTestRefusal(type, s3(fw(0, 3)))).toBeNull();
+    }
+  });
+
+  it('refuses firmware that is not LogAndStream, and lets unknown hardware through', () => {
+    expect(
+      shimmer3FactoryTestRefusal(0, {
+        hardwareVersion: 3,
+        firmwareId: 2,
+        firmwareVersion: fw(0, 9),
+      }),
+    ).toMatch(/Only LogAndStream/);
+    expect(
+      shimmer3FactoryTestRefusal(LED_STATES, { hardwareVersion: 99, firmwareVersion: fw(0, 0) }),
+    ).toBeNull();
+  });
+
+  /** A Shimmer3R that answers the version reads, with the firmware given. */
+  async function sensor(hardwareVersion: number, firmware: [number, number, number, number]) {
+    const t = new LoopbackTransport({ capabilities: { framed: true } });
+    const written: number[] = [];
+    t.setOnWrite((raw) => {
+      const cmd = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      written.push(cmd[0]);
+      const version = versionReply(cmd[0], hardwareVersion, firmware);
+      const reply =
+        version ??
+        (cmd[0] === OPCODES.SET_FACTORY_TEST
+          ? Array.from(cat(new Uint8Array([ACK]), bytesOf(REPORT)))
+          : cmd[0] === OPCODES.GET_STATUS_COMMAND
+            ? Array.from(cat(new Uint8Array([ACK]), STATUS_PUSH))
+            : [ACK]);
+      setTimeout(() => t.notify(new Uint8Array(reply)), 0);
+    });
+    const client = new Shimmer3RClient({ debug: false });
+    await client.connect(t);
+    await client.readDeviceVersion();
+    await client.readFwVersion();
+    return { client, written };
+  }
+
+  it('refuses LED_STATES on a Shimmer3R before v1.00.031 without sending it', async () => {
+    const { client, written } = await sensor(10, [3, 1, 0, 30]);
+    await expect(client.runFactoryTest(LED_STATES)).rejects.toMatchObject({
+      name: 'FactoryTestError',
+      reason: 'unsupported',
+    });
+    expect(written).not.toContain(OPCODES.SET_FACTORY_TEST);
+  });
+
+  it('runs LED_STATES on a Shimmer3R from v1.00.031', async () => {
+    const { client, written } = await sensor(10, [3, 1, 0, 31]);
+    await expect(client.runFactoryTest(LED_STATES)).resolves.toBe(REPORT);
+    expect(written).toContain(OPCODES.SET_FACTORY_TEST);
+  });
+
+  it('refuses LED_STATES on a Shimmer3 before v1.00.005, and runs MAIN there', async () => {
+    const { client, written } = await sensor(3, [3, 1, 0, 4]);
+    await expect(client.runFactoryTest(LED_STATES)).rejects.toBeInstanceOf(FactoryTestError);
+    expect(written).not.toContain(OPCODES.SET_FACTORY_TEST);
+    await expect(client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.MAIN)).resolves.toBe(REPORT);
   });
 });

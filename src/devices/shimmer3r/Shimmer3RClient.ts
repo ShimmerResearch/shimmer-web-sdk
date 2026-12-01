@@ -103,6 +103,7 @@ import {
   buildSetFactoryTestCommand,
   classifyLiteProtocolAck,
   requireShimmer3FactoryTestType,
+  shimmer3FactoryTestRefusal,
 } from './factoryTest.js';
 import {
   parseShimmer3DeviceVersionResponse,
@@ -113,6 +114,7 @@ import {
   shimmer3RRecordsAudio,
   type Shimmer3DeviceVersion,
 } from '../shimmer3/protocol.js';
+import { samplingRateToDivisor } from '../shimmer3/samplingRate.js';
 import {
   shimmer3ImuFamily,
   shimmer3ImuGenerationOfBoard,
@@ -178,6 +180,8 @@ import {
   SD_STATUS,
   SD_LIST_MAX_ENTRIES,
   SD_BLOCK_PAYLOAD_DEFAULT,
+  SD_ABORT_WAIT_MS,
+  SD_XFER,
   SdTransferError,
   sdStatusToString,
   buildListDirCmd,
@@ -2237,8 +2241,10 @@ export class Shimmer3RClient extends BaseShimmerClient {
   }
 
   /**
-   * Set the sampling rate.
-   * The firmware expects a 16-bit divisor: `divisor = floor(32768 / rateHz)`.
+   * Set the sampling rate. The firmware takes a 16-bit divisor; this writes
+   * the one the Java driver writes for the rate ({@link samplingRateToDivisor},
+   * DEV-1631), so 100 Hz gives 327 and runs at 100.21 Hz. `appliedHz` is the
+   * rate the device will sample at.
    */
   async setSamplingRate(rateHz: number): Promise<{
     requestedHz: number;
@@ -2251,8 +2257,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     }
     if (!this._transport) throw new Error('Not connected (RX missing)');
 
-    let divisor = Math.floor(32768 / rateHz);
-    divisor = Math.max(1, Math.min(0xffff, divisor));
+    const divisor = samplingRateToDivisor(rateHz);
 
     const lsb = divisor & 0xff;
     const msb = (divisor >> 8) & 0xff;
@@ -2629,7 +2634,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
     if (!this._transport) throw new Error('Not connected (RX missing)');
     if (!(await this._hasSetFeature())) {
       throw new Error(
-        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream_Shimmer3R v1.00.052 or later)',
+        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream v1.00.017 on a Shimmer3, v1.00.052 on a Shimmer3R)',
       );
     }
     this._emitStatus(`SET_FEATURE reboot-on-disconnect=${enabled ? 1 : 0} → waiting for ACK…`);
@@ -2698,18 +2703,26 @@ export class Shimmer3RClient extends BaseShimmerClient {
 
   /**
    * Whether the firmware has SET_FEATURE (0xB7) and NACKs a feature it does
-   * not know: LogAndStream_Shimmer3R v1.00.052 on, where it came with
-   * log-and-stream-common (`shimmer3SupportsSetFeature`). Older firmware drops
-   * the 0xB7 byte unanswered and runs the two bytes after it as commands, and
-   * ACKs them, so a SET_FEATURE there would read as accepted.
+   * not know: it came with log-and-stream-common, in LogAndStream_Shimmer3R
+   * v1.00.052 and LogAndStream_Shimmer3 v1.00.017 (`shimmer3SupportsSetFeature`,
+   * the Java driver's `ShimmerVerObject.isSupportedSetFeature`). Older firmware
+   * drops the 0xB7 byte unanswered and runs the two bytes after it as
+   * commands, and ACKs them, so a SET_FEATURE there would read as accepted.
+   *
+   * The device's own hardware version decides which threshold applies
+   * (DEV-1631): this client drives a Shimmer3 too, and gating every device at
+   * the Shimmer3R's v1.00.052 refused a Shimmer3 on any release it has. It is
+   * read only where it decides, between the two thresholds, so firmware from
+   * v1.00.052 costs no extra round trip.
    */
   private async _hasSetFeature(): Promise<boolean> {
     try {
       const v = await this.readFwVersion();
-      return shimmer3SupportsSetFeature(
-        { firmwareIdentifier: v.fwId, major: v.major, minor: v.minor, internal: v.patch },
-        HW_ID.SHIMMER_3R,
-      );
+      const fw = { firmwareIdentifier: v.fwId, major: v.major, minor: v.minor, internal: v.patch };
+      if (shimmer3SupportsSetFeature(fw, HW_ID.SHIMMER_3R)) return true;
+      if (!shimmer3SupportsSetFeature(fw, HW_ID.SHIMMER_3)) return false;
+      const { hardwareVersion } = await this.readDeviceVersion();
+      return shimmer3SupportsSetFeature(fw, hardwareVersion);
     } catch {
       return false;
     }
@@ -6895,6 +6908,22 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // Validated before anything is written, so an out-of-range type costs the
     // caller an exception rather than a minute of silence.
     const info = requireShimmer3FactoryTestType(type);
+    /* A suite the firmware does not have is acknowledged and then prints
+       nothing, so it is refused here rather than waited out (DEV-1637). From
+       the versions this connection has already read (connecting reads both),
+       so the check sends nothing; with either unknown the run goes ahead, as
+       only the sensor can say then. */
+    const device = this._deviceVersionCache;
+    const fw = this._fwVersionCache;
+    const refusal =
+      device && fw
+        ? shimmer3FactoryTestRefusal(info.value, {
+            hardwareVersion: device.hardwareVersion,
+            firmwareId: fw.fwId,
+            firmwareVersion: { major: fw.major, minor: fw.minor, internal: fw.patch },
+          })
+        : null;
+    if (refusal) throw new FactoryTestError('unsupported', refusal);
     /* A keep-alive in flight is not "another command" to refuse over: it
        settles within its ACK wait, and the link is the test's after it. */
     if (this._keepAliveRun) await this._keepAliveIdle();
@@ -7124,6 +7153,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
   private _sdExpect: SdExpectation | null = null;
   /** Fails the SD read window in flight, if there is one: see _resetLinkProtocolState. */
   private _sdWindowFail: ((err: Error) => void) | null = null;
+  /** Aborts the SD read window in flight, if there is one: see sdAbortTransfer. */
+  private _sdWindowAbort: (() => Promise<void>) | null = null;
   private _sdFrameListener: ((frame: SdDataFrame | SdStatusFrame) => void) | null = null;
   private _sdCrcErrorListener: (() => void) | null = null;
   private _sdKnownSession: number | null = null;
@@ -7323,10 +7354,19 @@ export class Shimmer3RClient extends BaseShimmerClient {
   /** Ask the firmware to abandon the in-flight read window, if any.
    * Deliberately NOT gated on {@link supportsSdTransfer}: it runs in cleanup
    * paths (abort signals, disconnects) where an extra version probe could
-   * fail, and old firmware just ignores the unknown opcode. */
+   * fail, and old firmware just ignores the unknown opcode.
+   *
+   * With a window in flight this is that window's abort (see
+   * {@link sdReadFileWindow}): it sends SD_TRANSFER_ABORT once, however often
+   * it is called, and resolves when the window has ended. Otherwise it sends
+   * the abort and waits for its ACK. */
   async sdAbortTransfer(): Promise<void> {
     if (!this._transport) return;
-    await this._writeExpectingAck(buildAbortCmd(), 2000);
+    if (this._sdWindowAbort) {
+      await this._sdWindowAbort();
+      return;
+    }
+    await this._writeExpectingAck(buildAbortCmd(), SD_ABORT_WAIT_MS);
   }
 
   /**
@@ -7335,6 +7375,29 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * with the closing status frame. Rejects on stall, CRC failure or sequence
    * gap — the caller re-requests from its last good offset (the firmware is
    * stateless, so a fresh window is always a valid resume).
+   *
+   * **The window keeps the link until the device has finished with it**
+   * (DEV-1630, as shimmer-host-core does since DEV-1605). The firmware ACKs
+   * SD_FILE_READ and SD_TRANSFER_ABORT on its command path and sends the
+   * window's frames from its transfer task, so an ACK can come after the
+   * window's closing frame. An abort's usually does: when the device has
+   * already sent the whole window, up to 37 KB on BLE, it ACKs the abort only
+   * after that frame. An ACK left over like that would be taken by the next
+   * command as its own, because `_expectingAck` is a count, not a queue. So
+   * the window settles only once its closing frame has come and no ACK is
+   * outstanding, or {@link SD_ABORT_WAIT_MS} after its last command, whichever
+   * is first.
+   *
+   * **On an abort** (`signal`, or {@link sdAbortTransfer} while the window is
+   * in flight) SD_TRANSFER_ABORT is sent once. Blocks the device had already
+   * sent are still delivered while they come in order and verified. A bad
+   * frame or a gap is not an error, and nothing is asked for again: the
+   * device has stopped. Then:
+   * - with `signal`, it rejects with an `AbortError`;
+   * - through {@link sdAbortTransfer}, it resolves with
+   *   {@link SD_XFER.HOST_ABORT} and the offset after the last block
+   *   delivered. If the device had finished the window first and every
+   *   block of it was delivered, it resolves with that window's own status.
    */
   async sdReadFileWindow(
     path: string,
@@ -7371,13 +7434,42 @@ export class Shimmer3RClient extends BaseShimmerClient {
           let bytesReceived = 0;
           let stallTimer: ReturnType<typeof setTimeout> | null = null;
           let settled = false;
+          /** When this window last wrote a command (its read, then its abort). */
+          let lastCommandAt = Date.now();
+          /** The window's closing status frame, once it has come. */
+          let closing: { status: number; nextOffset: number } | null = null;
+          /** Ends the wait for an ACK still outstanding, or for an abort's end. */
+          let waitTimer: ReturnType<typeof setTimeout> | null = null;
+          let ackWatch: ((chunk: Uint8Array) => void) | null = null;
+          /** How the abort was asked for, once it has been. */
+          let aborting: 'signal' | 'call' | null = null;
+          /** The abort's own ACK wait has settled (its ACK came, or it gave up). */
+          let abortAnswered = false;
+          /** A bad frame or a gap while aborting: no later block is delivered. */
+          let deliveryStopped = false;
+          /**
+           * A frame failed its CRC while aborting. The SD lane then passes over
+           * its bytes one at a time, and a payload byte can read as the start of
+           * a message longer than anything still to come, which holds the
+           * closing frame behind it. So the window no longer waits for that
+           * frame: the abort's ACK, which the device sends after the frames it
+           * had queued, ends it.
+           */
+          let closingMayBeLost = false;
+          /** Callers of sdAbortTransfer waiting for this window to end. */
+          const abortWaiters: Array<() => void> = [];
 
           const cleanup = (): void => {
             if (stallTimer) clearTimeout(stallTimer);
+            if (waitTimer) clearTimeout(waitTimer);
+            if (ackWatch) this._offTemp(ackWatch);
+            ackWatch = null;
             this._sdFrameListener = null;
             this._sdCrcErrorListener = null;
             this._sdWindowFail = null;
+            this._sdWindowAbort = null;
             opts.signal?.removeEventListener('abort', onAbort);
+            for (const done of abortWaiters.splice(0)) done();
           };
           const fail = (err: Error): void => {
             if (settled) return;
@@ -7398,13 +7490,91 @@ export class Shimmer3RClient extends BaseShimmerClient {
               stallTimeoutMs,
             );
           };
+          /** The window's result once it has ended, after an abort. */
+          const endAborted = (): void => {
+            if (aborting === 'signal') {
+              fail(new DOMException('SD read aborted', 'AbortError'));
+              return;
+            }
+            const held = offset + bytesReceived;
+            const finished =
+              closing !== null &&
+              (closing.status === SD_XFER.EOF || closing.status === SD_XFER.WINDOW_COMPLETE) &&
+              closing.nextOffset === held;
+            succeed(finished && closing ? closing.status : SD_XFER.HOST_ABORT, held);
+          };
+          /** Ends the window if everything it waits for has come. */
+          const settleIfDone = (): void => {
+            if (settled) return;
+            if (aborting) {
+              if ((closing || closingMayBeLost) && abortAnswered && this._expectingAck === 0) {
+                endAborted();
+              }
+              return;
+            }
+            if (closing && this._expectingAck === 0) succeed(closing.status, closing.nextOffset);
+          };
+          /** Watch the ACKs, and stop waiting `SD_ABORT_WAIT_MS` after the last command. */
+          const awaitOutstanding = (): void => {
+            if (!ackWatch) {
+              ackWatch = (chunk) => {
+                if (chunk.length === 1 && chunk[0] === OPCODES.ACK_COMMAND_PROCESSED) {
+                  settleIfDone();
+                }
+              };
+              this._onTemp(ackWatch);
+            }
+            if (waitTimer) clearTimeout(waitTimer);
+            waitTimer = setTimeout(
+              () => {
+                if (aborting) endAborted();
+                else if (closing) succeed(closing.status, closing.nextOffset);
+              },
+              Math.max(0, lastCommandAt + SD_ABORT_WAIT_MS - Date.now()),
+            );
+          };
+          /** Send SD_TRANSFER_ABORT, once; resolves when the window has ended. */
+          const abort = (how: 'signal' | 'call'): Promise<void> => {
+            const ended = new Promise<void>((done) => {
+              if (settled) done();
+              else abortWaiters.push(done);
+            });
+            if (settled || aborting) return ended;
+            aborting = how;
+            if (closing) {
+              // The device has finished the window: nothing to stop, only an
+              // ACK still to wait for, as shimmer-host-core sends nothing then
+              abortAnswered = true;
+              settleIfDone();
+              return ended;
+            }
+            if (stallTimer) clearTimeout(stallTimer);
+            stallTimer = null;
+            lastCommandAt = Date.now();
+            awaitOutstanding();
+            this._writeExpectingAck(buildAbortCmd(), SD_ABORT_WAIT_MS, link)
+              .catch((e) => this._log('SD abort: no ACK', e))
+              .finally(() => {
+                abortAnswered = true;
+                settleIfDone();
+              });
+            return ended;
+          };
           const onAbort = (): void => {
-            void this.sdAbortTransfer().catch(() => {});
-            fail(new DOMException('SD read aborted', 'AbortError'));
+            void abort('signal');
           };
 
           this._sdWindowFail = fail;
-          this._sdCrcErrorListener = () => fail(new Error('SD data frame failed CRC check'));
+          this._sdWindowAbort = () => abort('call');
+          this._sdCrcErrorListener = () => {
+            if (aborting) {
+              deliveryStopped = true;
+              closingMayBeLost = true;
+              settleIfDone();
+              return;
+            }
+            fail(new Error('SD data frame failed CRC check'));
+          };
           this._sdFrameListener = (frame) => {
             // Adopt the first session id that is not a leftover of the
             // previous window (late data frames or a SUPERSEDED/closing status
@@ -7419,9 +7589,15 @@ export class Shimmer3RClient extends BaseShimmerClient {
               this._sdKnownSession = frame.sessionId;
             }
             if (frame.sessionId !== session) return;
-            kickStall();
+            if (closing) return;
+            if (!aborting) kickStall();
             if (frame.kind === 'data') {
+              if (deliveryStopped) return;
               if (frame.seq !== expectedSeq) {
+                if (aborting) {
+                  deliveryStopped = true;
+                  return;
+                }
                 fail(
                   new Error(`SD block sequence gap (expected ${expectedSeq}, got ${frame.seq})`),
                 );
@@ -7436,25 +7612,36 @@ export class Shimmer3RClient extends BaseShimmerClient {
               }
               bytesReceived += frame.payload.length;
             } else {
-              succeed(frame.status, frame.nextOffset);
+              if (stallTimer) clearTimeout(stallTimer);
+              stallTimer = null;
+              closing = { status: frame.status, nextOffset: frame.nextOffset };
+              settleIfDone();
+              if (!settled && !aborting) awaitOutstanding();
             }
           };
 
           if (opts.signal) {
             if (opts.signal.aborted) {
-              onAbort();
+              // Nothing sent yet, so nothing to stop
+              fail(new DOMException('SD read aborted', 'AbortError'));
               return;
             }
             opts.signal.addEventListener('abort', onAbort, { once: true });
           }
 
           kickStall();
+          lastCommandAt = Date.now();
           this._writeExpectingAck(buildReadCmd(path, offset, windowLen, blockLen), 3000)
             .then((ackRemainder) => {
               // The ACK can coalesce with the first data frame in one notification
               if (ackRemainder && ackRemainder.length) this._sdChunkHandler(ackRemainder);
+              settleIfDone();
             })
-            .catch((e) => fail(e instanceof Error ? e : new Error(String(e))));
+            .catch((e) => {
+              // Once aborting, the read's own outcome no longer decides anything
+              if (aborting) settleIfDone();
+              else fail(e instanceof Error ? e : new Error(String(e)));
+            });
         },
       );
       return await this._settledOnLink(settled, link, 'SD data');

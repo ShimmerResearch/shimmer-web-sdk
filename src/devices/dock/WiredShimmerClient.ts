@@ -12,6 +12,7 @@ import {
 } from '../factoryTest/capture.js';
 import {
   requireShimmer3FactoryTestType,
+  shimmer3FactoryTestRefusal,
   type Shimmer3FactoryTestTypeInfo,
 } from '../shimmer3r/factoryTest.js';
 import {
@@ -325,6 +326,22 @@ export class WiredShimmerClient extends BaseShimmerClient {
    */
   async runFactoryTest(type: number, opts: FactoryTestRunOptions = {}): Promise<string> {
     const info = requireShimmer3FactoryTestType(type);
+    /* A suite the firmware does not have is acknowledged and prints nothing,
+       so it is refused here rather than waited out (DEV-1637); before
+       identify() nothing is known, and the run goes ahead. */
+    const id = this.identity;
+    const refusal = id
+      ? shimmer3FactoryTestRefusal(info.value, {
+          hardwareVersion: id.hardwareVersion,
+          firmwareId: id.firmwareVersion.firmwareIdentifier,
+          firmwareVersion: {
+            major: id.firmwareVersion.firmwareVersionMajor,
+            minor: id.firmwareVersion.firmwareVersionMinor,
+            internal: id.firmwareVersion.firmwareVersionInternal,
+          },
+        })
+      : null;
+    if (refusal) throw new FactoryTestError('unsupported', refusal);
     if (this._factoryTest) {
       throw new FactoryTestError(
         'busy',

@@ -138,6 +138,90 @@ export function requireShimmer3FactoryTestType(value: number): Shimmer3FactoryTe
   return info;
 }
 
+/** A LogAndStream release, as the firmware numbers it. */
+interface FactoryTestFirmware {
+  major: number;
+  minor: number;
+  internal: number;
+}
+
+/**
+ * The first LogAndStream release that runs each suite (DEV-1637).
+ *
+ * The firmware acknowledges any suite and runs, and reports on, only those
+ * below its `FACTORY_TEST_COUNT` (`Comms/shimmer_bt_uart.c`, ShimBt_processCmd).
+ * MAIN, LEDS and ICS run on every Shimmer3R release and on a Shimmer3 from
+ * v1.00.003. LED_STATES came with log-and-stream-common's `4ba7da8` (DEV-395,
+ * `Test/shimmer_test.h` FACTORY_TEST_LED_STATES): Shimmer3R LogAndStream
+ * v1.00.031 is the first release whose common holds it (v1.00.030's does not),
+ * and Shimmer3 v1.00.005 (v1.00.004's does not). shimmer-host-core applies the
+ * same rule (`runs_factory_test_suite`).
+ */
+export const SHIMMER3_FACTORY_TEST_MIN_FIRMWARE: Readonly<{
+  shimmer3: { readonly suites: FactoryTestFirmware; readonly ledStates: FactoryTestFirmware };
+  shimmer3r: { readonly suites: null; readonly ledStates: FactoryTestFirmware };
+}> = Object.freeze({
+  shimmer3: Object.freeze({
+    suites: Object.freeze({ major: 1, minor: 0, internal: 3 }),
+    ledStates: Object.freeze({ major: 1, minor: 0, internal: 5 }),
+  }),
+  shimmer3r: Object.freeze({
+    suites: null,
+    ledStates: Object.freeze({ major: 1, minor: 0, internal: 31 }),
+  }),
+});
+
+const HW_SHIMMER3 = 3;
+const HW_SHIMMER3R = 10;
+const FW_LOGANDSTREAM = 3;
+
+const fwAtLeast = (v: FactoryTestFirmware, min: FactoryTestFirmware): boolean =>
+  v.major !== min.major
+    ? v.major > min.major
+    : v.minor !== min.minor
+      ? v.minor > min.minor
+      : v.internal >= min.internal;
+
+const fwTag = (v: FactoryTestFirmware): string =>
+  `v${v.major}.${String(v.minor).padStart(2, '0')}.${String(v.internal).padStart(3, '0')}`;
+
+/**
+ * Why a sensor's firmware would not run a factory-test suite, or `null` when
+ * it would (DEV-1637).
+ *
+ * The firmware acknowledges a suite it does not have and prints nothing, so a
+ * run would wait out its whole timeout, two minutes for LED_STATES, with no
+ * way to tell it from a dead link. A runner checks this before it sends the
+ * command. A hardware or firmware it does not know is let through: only the
+ * sensor can say.
+ *
+ * @param type the suite (0-3)
+ * @param device the hardware version, and the LogAndStream release; a
+ *   `firmwareId` other than LogAndStream's (3) has no factory test at all
+ */
+export function shimmer3FactoryTestRefusal(
+  type: number,
+  device: { hardwareVersion: number; firmwareId?: number; firmwareVersion: FactoryTestFirmware },
+): string | null {
+  const info = requireShimmer3FactoryTestType(type);
+  const { hardwareVersion: hw, firmwareVersion: v } = device;
+  if (hw !== HW_SHIMMER3 && hw !== HW_SHIMMER3R) return null;
+  const name = hw === HW_SHIMMER3R ? 'Shimmer3R' : 'Shimmer3';
+  if (device.firmwareId !== undefined && device.firmwareId !== FW_LOGANDSTREAM) {
+    return `Only LogAndStream firmware runs the factory test, and this ${name} runs firmware id ${device.firmwareId}.`;
+  }
+  const mins =
+    hw === HW_SHIMMER3R
+      ? SHIMMER3_FACTORY_TEST_MIN_FIRMWARE.shimmer3r
+      : SHIMMER3_FACTORY_TEST_MIN_FIRMWARE.shimmer3;
+  const min = info.value === SHIMMER3_FACTORY_TEST_TYPE.LED_STATES ? mins.ledStates : mins.suites;
+  if (min === null || fwAtLeast(v, min)) return null;
+  return (
+    `The ${info.name} factory test needs LogAndStream_${name} ${fwTag(min)} or later, and this ` +
+    `sensor runs ${fwTag(v)}: its firmware would acknowledge the test and print no report.`
+  );
+}
+
 /** Build the two-byte `SET_FACTORY_TEST` command for a type. */
 export function buildSetFactoryTestCommand(type: number): Uint8Array {
   const info = requireShimmer3FactoryTestType(type);

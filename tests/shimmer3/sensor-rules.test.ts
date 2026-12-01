@@ -19,6 +19,14 @@ import { SensorBitmapShimmer3 } from '../../src/devices/shimmer3r/SensorBitmap.j
 
 const B = SensorBitmapShimmer3;
 
+/*
+ * With the generation known, a board that is null (blank or unreadable) has
+ * nothing fitted that needs one, as for the Java driver (DEV-1637). The rules
+ * below that are about conflicts and the rail, not the board, say so by
+ * leaving the generation unknown too: nothing has been read, nothing is gated.
+ */
+const NO_DEVICE: Partial<SensorRuleState> = { generation: null, boardId: null };
+
 const state = (over: Partial<SensorRuleState> = {}): SensorRuleState => ({
   enabledSensors: 0,
   generation: 'shimmer3r',
@@ -101,7 +109,7 @@ describe('cases an adversarial review found', () => {
        neither side the preferred owner, the resolver kept whichever the table
        happened to list second, so this image unticked GSR — the reverse. */
     const check = checkSensorRules(
-      state({ enabledSensors: B.SENSOR_GSR | B.SENSOR_BRIDGE_AMP, expPower: 1 }),
+      state({ ...NO_DEVICE, enabledSensors: B.SENSOR_GSR | B.SENSOR_BRIDGE_AMP, expPower: 1 }),
     );
     expect(check.derivations.enabledSensors & B.SENSOR_GSR).toBe(B.SENSOR_GSR);
     expect(check.derivations.enabledSensors & B.SENSOR_BRIDGE_AMP).toBe(0);
@@ -128,12 +136,17 @@ describe('cases an adversarial review found', () => {
        Without `exgOn` to feed back, a caller that toggles and then validates
        gets the rail derived on by the toggle and straight back off by the
        check, which would look for ExG in the bits and find none. */
-    const toggled = applySensorToggle(state({ enabledSensors: 0, expPower: 0 }), 'EXG', true);
+    const toggled = applySensorToggle(
+      state({ ...NO_DEVICE, enabledSensors: 0, expPower: 0 }),
+      'EXG',
+      true,
+    );
     expect(toggled.exgOn).toBe(true);
     expect(toggled.expPower).toBe(1);
 
     const after = checkSensorRules(
       state({
+        ...NO_DEVICE,
         enabledSensors: toggled.enabledSensors,
         expPower: toggled.expPower,
         exgMode: toggled.exgOn ? 'ecg' : 'off',
@@ -284,7 +297,7 @@ describe('deriveExpPower', () => {
 describe('checkSensorRules', () => {
   it('finds both faults in an image that shares an input and forgot the rail', () => {
     const check = checkSensorRules(
-      state({ enabledSensors: B.SENSOR_GSR | B.SENSOR_INT_A3, expPower: 0 }),
+      state({ ...NO_DEVICE, enabledSensors: B.SENSOR_GSR | B.SENSOR_INT_A3, expPower: 0 }),
     );
     expect(check.violations.map((v) => v.kind).sort()).toEqual(['conflict', 'expPower']);
     const conflict = check.violations.find((v) => v.kind === 'conflict')!;
@@ -338,7 +351,7 @@ describe('checkSensorRules', () => {
     expect(exgBoard.derivations.enabledSensors & B.SENSOR_GSR).toBe(0);
 
     // No board known: ExG wins, being the most deliberate choice a host makes.
-    const unknown = checkSensorRules(state({ enabledSensors: both, expPower: 1, boardId: null }));
+    const unknown = checkSensorRules(state({ ...NO_DEVICE, enabledSensors: both, expPower: 1 }));
     expect(unknown.derivations.enabledSensors & EXG_ANY_MASK).toBe(EXG_ANY_MASK);
   });
 
@@ -371,11 +384,39 @@ describe('checkSensorRules', () => {
     expect(check.violations[0].message).toMatch(/needs a GSR\+ board.*SR37/);
   });
 
-  it('gates nothing when the board is unknown', () => {
+  it('gates nothing before the device has said what it is', () => {
     const check = checkSensorRules(
-      state({ enabledSensors: B.SENSOR_GSR, expPower: 1, boardId: null }),
+      state({ ...NO_DEVICE, enabledSensors: B.SENSOR_GSR, expPower: 1 }),
     );
     expect(check.violations).toEqual([]);
+  });
+
+  // DEV-1637. The Java driver's board is UNKNOWN until read, and 0x00/0xFF on
+  // a blank page; neither is in any sensor's list of compatible boards
+  // (ShimmerDevice.isVerCompatibleWithAnyOf), so
+  // sensorMapCheckandCorrectHwDependencies turns GSR, ExG, the bridge
+  // amplifier and the internal ADC lines off. shimmer-host-core: `fitted`.
+  it('turns off what needs a board on a blank or unreadable one, as the Java driver does', () => {
+    for (const boardId of [null, 0x00, 0xff]) {
+      for (const generation of ['shimmer3', 'shimmer3r'] as const) {
+        const on =
+          B.SENSOR_GSR |
+          B.SENSOR_INT_A0 |
+          B.SENSOR_INT_A1 |
+          B.SENSOR_EXG1_24BIT |
+          (generation === 'shimmer3' ? B.SENSOR_BRIDGE_AMP : 0);
+        const check = checkSensorRules(
+          state({ enabledSensors: on | B.SENSOR_GYRO, expPower: 1, generation, boardId }),
+        );
+        const what = `${generation}, board ${boardId}`;
+        expect(check.derivations.enabledSensors, what).toBe(B.SENSOR_GYRO);
+        expect(
+          check.violations.every((v) => v.kind === 'hardware' || v.kind === 'expPower'),
+          what,
+        ).toBe(true);
+        expect(check.violations[0].message, what).toMatch(/blank or could not be read/);
+      }
+    }
   });
 });
 
@@ -401,10 +442,33 @@ describe('sensorAvailability', () => {
     expect(a.reason).toMatch(/internal expansion connector/);
   });
 
-  it('permits everything on an unknown board', () => {
+  it('permits everything before the device has said what it is', () => {
     for (const key of ['SENSOR_GSR', 'EXG', 'SENSOR_INT_A0'] as SensorRuleKey[]) {
-      expect(sensorAvailability(key, state({ boardId: null })).available, key).toBe(true);
+      expect(sensorAvailability(key, state(NO_DEVICE)).available, key).toBe(true);
     }
+  });
+
+  it('blocks every board sensor on a blank or unreadable board, the ADC lines too (DEV-1637)', () => {
+    for (const boardId of [null, 0x00, 0xff]) {
+      for (const key of [
+        'SENSOR_GSR',
+        'EXG',
+        'SENSOR_INT_A0',
+        'SENSOR_INT_A3',
+      ] as SensorRuleKey[]) {
+        expect(
+          sensorAvailability(key, state({ generation: 'shimmer3r', boardId })),
+          `${key}, board ${boardId}`,
+        ).toMatchObject({ available: false, gate: 'block' });
+      }
+    }
+    expect(
+      sensorAvailability('SENSOR_BRIDGE_AMP', state({ generation: 'shimmer3', boardId: null })),
+    ).toMatchObject({ available: false, gate: 'block' });
+    // A sensor with no board rule is unaffected
+    expect(
+      sensorAvailability('SENSOR_GYRO', state({ generation: 'shimmer3', boardId: null })),
+    ).toEqual({ available: true, gate: null, reason: null });
   });
 
   it('permits a sensor with no hardware rule at all', () => {

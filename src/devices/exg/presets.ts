@@ -15,7 +15,7 @@
  *     sensor-bitmap masks (ConfigByteLayoutShimmer3.java:300-303).
  */
 
-import { EXG_BANK_LENGTH } from './registers.js';
+import { EXG_BANK_LENGTH, type ExgReferenceMode } from './registers.js';
 
 /** A recognised EXG preset, or 'custom' / 'off'. */
 export type ExgPreset = 'ecg' | 'emg' | 'test-signal' | 'respiration' | 'custom' | 'off';
@@ -205,6 +205,39 @@ export function detectExgPreset(
   if (chip1Only && c1ch1 === 9 && c1ch2 === 0 && c2ch1 === 1 && c2ch2 === 1) return 'emg';
   if (bothChips && c1ch1 === 5 && c1ch2 === 5 && c2ch1 === 5 && c2ch2 === 5) return 'test-signal';
   return 'custom';
+}
+
+/**
+ * The mode that decides which reference electrodes the Java driver offers
+ * (`ShimmerObject.checkWhichExgRefElectrodeValuesToUse`, `ShimmerObject.java:8502-8542`,
+ * DEV-1635): respiration, ECG, EMG, test signal, three unipolar inputs, else
+ * custom, in that order. It is {@link detectExgPreset} with the driver's
+ * three-unipolar check added (`isEXGUsingDefaultThreeUnipolarConfiguration`,
+ * `ShimmerObject.java:8329-8339`: both chips at one resolution, inputs RLDIN to
+ * the negative input on chip 1's channels and chip 2's channel 2, chip 2's
+ * channel 1 shorted). Banks with nothing enabled are custom, as in
+ * shimmer-host-core (`exg_mode`).
+ *
+ * @param enabledSensors as for {@link detectExgPreset}: without it the
+ *   resolution gate is relaxed and the registers alone decide.
+ */
+export function detectExgReferenceMode(
+  exg1: Uint8Array,
+  exg2: Uint8Array,
+  enabledSensors?: number,
+): ExgReferenceMode {
+  const preset = detectExgPreset(exg1, exg2, enabledSensors);
+  if (preset !== 'custom' && preset !== 'off') return preset;
+  const flags = enabledSensors != null ? resolutionFlags(enabledSensors) : null;
+  const bothChips = flags
+    ? (flags.exg1_16 && flags.exg2_16) || (flags.exg1_24 && flags.exg2_24)
+    : true;
+  const threeUnipolar =
+    (exg1[3] & 0x0f) === 7 &&
+    (exg1[4] & 0x0f) === 7 &&
+    (exg2[3] & 0x0f) === 1 &&
+    (exg2[4] & 0x0f) === 7;
+  return preset === 'custom' && bothChips && threeUnipolar ? 'three-unipolar' : 'custom';
 }
 
 /** Human-readable label for a detected preset (for read-only display). */

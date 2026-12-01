@@ -183,7 +183,9 @@ function usesSyncBlockFraming(
  *   - gyro range LSB : setup2 (byte 10) bits 0-1, mask 0x03
  *       (bitShiftMPU9150GyroRange = 0; SensorLSM6DSV reuses the same LSB field)
  *   - mag range      : setup2 (byte 10) bits 5-7, mask 0x07
- *       (bitShiftLSM303DLHCMagRange = 5)
+ *       (bitShiftLSM303DLHCMagRange = 5) — Shimmer3. On a Shimmer3R the same
+ *       bits are the alt mag's (LIS3MDL) range, and the mag (LIS2MDL) has one
+ *       range, 0 (ShimmerSDLog 3R branch, `setAltMagRange`; DEV-1637)
  *   - LN accel range : setup3 (byte 11) bits 6-7, mask 0x03 — Shimmer3R
  *       (SensorLSM6DSV LN accel, bitShiftMPU9150AccelRange = 6). On Shimmer3 the
  *       LN accel is the fixed-range Kionix KXRB, so this is forced to 0 there.
@@ -199,9 +201,8 @@ function usesSyncBlockFraming(
  *
  * HARDWARE-VERIFY: no real Shimmer3R SD card has been available to confirm the
  * byte-12 MSB placement; the offset is taken from the Java oracle only. The
- * alt-accel (high-g) and alt-mag ranges are likewise not decoded from the SD
- * header (defaulted to 0); their per-device calibration blocks, when present,
- * override the default anyway.
+ * alt accel (ADXL371) has one range, 0. The alt-mag range decides which
+ * default calibration applies when the header's own block is blank.
  */
 function parseImuRanges(bytes: Uint8Array, hw: number): SdLogImuRanges {
   const setup0 = bytes[8] ?? 0;
@@ -213,8 +214,15 @@ function parseImuRanges(bytes: Uint8Array, hw: number): SdLogImuRanges {
   // Shimmer3R gyro (LSM6DSV) has 6 ranges (0-5); the MSB rides in setup4 bit 2.
   // Shimmer3 gyro (MPU9x50) has only 4 ranges (0-3), so no MSB there.
   const gyro = hw === SDLOG_HW_ID.SHIMMER_3R ? gyroLsb | (((setup4 >> 2) & 0x01) << 2) : gyroLsb;
-  const mag = (setup2 >> 5) & 0x07;
   const lnAccel = hw === SDLOG_HW_ID.SHIMMER_3R ? (setup3 >> 6) & 0x03 : 0;
+  if (hw === SDLOG_HW_ID.SHIMMER_3R) {
+    // On a Shimmer3R, setup2 bits 5-7 are the second mag's (LIS3MDL) range,
+    // not the mag's: the LIS2MDL has one range. ShimmerSDLog.processSDLogHeader's
+    // 3R branch, `setAltMagRange((byteArrayInfo[10]>>5)&07)`, and shimmer-host-core
+    // (`apply_sd_header`, `set_alt_mag_range`) read them so (DEV-1637).
+    return { lnAccel, wrAccel, gyro, mag: 0, altAccel: 0, altMag: (setup2 >> 5) & 0x07 };
+  }
+  const mag = (setup2 >> 5) & 0x07;
   return { lnAccel, wrAccel, gyro, mag, altAccel: 0, altMag: 0 };
 }
 

@@ -162,6 +162,38 @@ export const REFERENCE_ELECTRODE_OPTIONS: ReadonlyArray<{ value: number; label: 
     { value: 7, label: '3-Ch Single-ended' },
   ]);
 
+/** How the chips are configured, as far as the reference electrodes offered depend on it. */
+export type ExgReferenceMode =
+  'ecg' | 'emg' | 'test-signal' | 'respiration' | 'three-unipolar' | 'custom';
+
+/**
+ * The reference electrodes the Java driver offers in each mode
+ * (`ShimmerObject.checkWhichExgRefElectrodeValuesToUse`, `ShimmerObject.java:8502-8542`),
+ * verbatim from `SensorEXG.java:119-130`. {@link REFERENCE_ELECTRODE_OPTIONS},
+ * the "All" list, is the custom mode's. Test signal's one option is value 0,
+ * labelled "Test Signal" there rather than "Fixed Potential". shimmer-host-core
+ * has the same six lists (`exg.rs`, `REFERENCE_ELECTRODE`).
+ */
+export const REFERENCE_ELECTRODE_OPTIONS_BY_MODE: Readonly<
+  Record<ExgReferenceMode, ReadonlyArray<{ value: number; label: string }>>
+> = Object.freeze({
+  ecg: Object.freeze([
+    { value: 13, label: 'Inverse Wilson CT' },
+    { value: 0, label: 'Fixed Potential' },
+  ]),
+  emg: Object.freeze([
+    { value: 0, label: 'Fixed Potential' },
+    { value: 3, label: 'Inverse of Ch1' },
+  ]),
+  'test-signal': Object.freeze([{ value: 0, label: 'Test Signal' }]),
+  respiration: Object.freeze([{ value: 0, label: 'Fixed Potential' }]),
+  'three-unipolar': Object.freeze([
+    { value: 0, label: 'Fixed Potential' },
+    { value: 5, label: 'Inverse of Ch1+Ch2' },
+  ]),
+  custom: REFERENCE_ELECTRODE_OPTIONS,
+});
+
 // --------------------------------------------------------------------------
 // Field bit-layout table — the sole source of truth for both decode and
 // encode, keeping the two directions symmetric (ExGConfigBytesDetails.java:369-451).
