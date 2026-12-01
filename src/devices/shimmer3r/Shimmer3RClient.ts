@@ -103,6 +103,7 @@ import {
   buildSetFactoryTestCommand,
   classifyLiteProtocolAck,
   requireShimmer3FactoryTestType,
+  shimmer3FactoryTestRefusal,
 } from './factoryTest.js';
 import {
   parseShimmer3DeviceVersionResponse,
@@ -6907,6 +6908,22 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // Validated before anything is written, so an out-of-range type costs the
     // caller an exception rather than a minute of silence.
     const info = requireShimmer3FactoryTestType(type);
+    /* A suite the firmware does not have is acknowledged and then prints
+       nothing, so it is refused here rather than waited out (DEV-1637). From
+       the versions this connection has already read (connecting reads both),
+       so the check sends nothing; with either unknown the run goes ahead, as
+       only the sensor can say then. */
+    const device = this._deviceVersionCache;
+    const fw = this._fwVersionCache;
+    const refusal =
+      device && fw
+        ? shimmer3FactoryTestRefusal(info.value, {
+            hardwareVersion: device.hardwareVersion,
+            firmwareId: fw.fwId,
+            firmwareVersion: { major: fw.major, minor: fw.minor, internal: fw.patch },
+          })
+        : null;
+    if (refusal) throw new FactoryTestError('unsupported', refusal);
     /* A keep-alive in flight is not "another command" to refuse over: it
        settles within its ACK wait, and the link is the test's after it. */
     if (this._keepAliveRun) await this._keepAliveIdle();
