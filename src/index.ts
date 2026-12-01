@@ -491,6 +491,7 @@ export {
   SHIMMER3_SAMPLING_RATES_HZ,
   samplingRateToDivisor,
   divisorToSamplingRate,
+  correctShimmerSamplingRate,
   SHIMMER3_SENSOR_LABELS,
   shimmer3SensorLabel,
 } from './devices/shimmer3/sensorOptions.js';

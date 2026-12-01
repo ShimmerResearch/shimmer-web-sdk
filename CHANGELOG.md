@@ -167,6 +167,26 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A sampling rate becomes the divider the Java driver writes** (DEV-1631). The SDK had three conversions, and none of them was Java's:
+  - the InfoMem writer rounded `32768 / Hz`, so 100 Hz wrote 328 (99.90 Hz);
+  - `Shimmer3RClient.setSamplingRate`, `Shimmer3Client.setSamplingRate` and `samplingRateToDivisor` floored it, so 10 Hz gave 3276.
+
+  Java corrects the rate first (`ShimmerDevice.correctSamplingRate`). It clamps it to 1-2048 Hz, takes the clock over the next divider up if that is within 0.05 of exact, else over the one below, and rounds to two decimals. It then writes `Math.round(32768 / rate)`. shimmer-host-core does the same, tested against 36 rates the Java driver wrote.
+  - **Now** all three use `samplingRateToDivisor`, which is Java's rule: 100 Hz gives 327 (100.21 Hz), 10 Hz 3277, 1000 Hz 32 (1024 Hz), and anything above 2048 Hz gives 16. `correctShimmerSamplingRate` is Java's corrected rate.
+  - **One deliberate difference:** a rate that is already the clock over a whole divider keeps that divider. That is what a configuration read from a device holds, so writing it back never moves it. Java's two-decimal rounding moves some of those below about 18 Hz (13.1072 Hz, divider 2500, written as 2499), and would clamp a divider below 16.
+  - **This changes the output for a rate asked for that is not exact.** Shimmer Capture web holds the divider and passes exact rates, so it is unaffected. A host that types in a rate is affected:
+    - through a configuration write, 100 Hz now samples at 100.21 Hz where it sampled at 99.90 Hz;
+    - through `setSamplingRate`, a rate below about 18 Hz can get the next divider up, so it lands just under the rate asked for: 10.2 Hz now runs at 10.198 Hz (3213), where the floor gave 10.202 Hz (3212);
+    - a rate below 1 Hz becomes 1 Hz where it became divider 65535, and one above 2048 Hz becomes 2048 Hz.
+
+    `appliedHz` and `divisorToSamplingRate` give the rate the device will actually sample at.
+
+- **SET_FEATURE is sent to a Shimmer3 from LogAndStream v1.00.017** (DEV-1631). `Shimmer3RClient` gated it at the Shimmer3R's v1.00.052 whatever the device was. A Shimmer3 has SET_FEATURE from v1.00.017. The Java driver (`ShimmerVerObject.isSupportedSetFeature`), shimmer-host-core and `Shimmer3Client` all say so.
+  - **Effect:** a Shimmer3 on v1.00.017 to v1.00.051 that `Shimmer3RClient` drives can now arm reboot-on-disconnect, and is asked about the event channel. Before, it was refused, and `setEventStream` answered false without asking. A Shimmer3 on v1.00.052 or later already passed.
+  - The hardware version is read only when the firmware version falls between the two thresholds.
+  - **`shimmer-host-core` needs nothing** for either fix. It already corrects the rate as Java does (`configure.rs`, `corrected_sampling_rate`) and gates SET_FEATURE by hardware (`set_feature_unsupported`).
+  - Version 0.5.34, for vendoring into Shimmer Capture web; no release is meant to follow on its own.
+
 - **Shimmer3R SD file dates are read as UTC** (DEV-1630). `fatDateTimeToDate` built the date from the FAT fields in the host's local time. The firmware stamps each file from its RTC (log-and-stream-common `ShimSd_setFileTimestamp`), and works out that calendar from the Unix ticks the host set, with no time zone (`ShimRtc_ticks2Rtc`). So the fields are UTC.
   - **This changes the output.** `mtime` from `sdListDir`, `sdStatFile` and the transfer's file list moves by the host's UTC offset. In Ireland it was right in winter and an hour out in summer. Shimmer Capture web does not display it.
   - `fatDateTimeToDate` is exported, and now gives the UTC instant.
