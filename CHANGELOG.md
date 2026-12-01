@@ -189,6 +189,15 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **How:** the host anchor takes the arrival time the clients already pass to `StreamTimeline.stamp()` (`arrivalMs`) for the estimated anchor. A caller that passes no arrival time sees no change. The exact anchor is unaffected: the host's time only chooses its wrap.
   - Version 0.5.41. Not vendored here; no release is meant to follow on its own.
 
+- **`setRebootOnDisconnect` needs the release that brought the names record** (DEV-1655, `Shimmer3Client` and `Shimmer3RClient`). **This changes behaviour:** a Shimmer3 on LogAndStream v1.00.017 to v1.01.003, or a Shimmer3R on v1.00.052 to v1.01.008, is now refused before anything is sent, with an error naming the release. Before, it was sent SET_FEATURE feature 2, which it NACKed, and the call failed with `NACK received`. Nothing was armed either way.
+  - **Why:** reboot-on-disconnect (`FEATURE_REBOOT_ON_DISCONNECT`) came with the names record (log-and-stream-common DEV-949, `a62f315`). That first shipped in Shimmer3 v1.01.004 and Shimmer3R v1.01.009. SET_FEATURE itself is older (DEV-638), and until DEV-949 its handler knows features 0 and 1 only and NACKs any other. The clients gated the reboot on SET_FEATURE, and DEV-1631 (0.5.34) moved a Shimmer3's SET_FEATURE gate down to v1.00.017, which widened the range sent a feature its firmware lacks.
+  - **The error** reads `Reboot-on-disconnect needs the release that brought the names record (LogAndStream v1.01.004 on a Shimmer3, v1.01.009 on a Shimmer3R); this firmware is v1.01.003`. A host that matched the old text, which named SET_FEATURE, needs to match the new one.
+  - **New export:** `shimmer3SupportsRebootOnDisconnect(fw, hardwareVersion)`. `shimmer3SupportsSetFeature` still gates the event channel. `Shimmer3RClient` reads the hardware version only for firmware from v1.01.004 to v1.01.008, where it decides.
+  - **Unchanged:** firmware from the names release on is armed exactly as before.
+  - **Development builds:** Shimmer3 builds cut between 19 Aug and 17 Sep 2026 carry the feature but report v1.01.003, so they are refused. shimmer-host-core refuses them too.
+  - **`shimmer-host-core` needs nothing.** It already gates the feature at the same release (`names::unsupported`, used by `set_reboot_on_disconnect`).
+  - Version 0.5.42. Not vendored here; no release is meant to follow on its own.
+
 - **SD Logging's Start-up and Duration subgroups are filled.** They were declared with the field schema and never had a field, so a host drew two empty panels. Start-up holds Start Logging On Button Press and Single-Touch Start, Duration the two experiment-length fields.
 - **The TCXO is no longer in the field schema.** No LogAndStream build supports it and the firmware clears ExperimentConfig1 bit 4 when it takes a configuration (`ShimConfig_checkAndCorrectConfig`, `#if !IS_SUPPORTED_TCXO`). `applyTcxoRule(image, layout)` clears it the same way, so a host writes what the sensor reads back.
 

@@ -441,8 +441,11 @@ export {
   shimmer3SupportsStatusRequest,
   shimmer3SupportsBatteryRequest,
   // Whether SET_FEATURE may be sent: firmware older than it runs its bytes as
-  // commands. Both clients apply it.
+  // commands. Shimmer3RClient applies it to the event channel.
   shimmer3SupportsSetFeature,
+  // Whether reboot-on-disconnect may be armed: it came with the names record,
+  // after SET_FEATURE. Both clients' setRebootOnDisconnect apply it.
+  shimmer3SupportsRebootOnDisconnect,
   // Whether a Shimmer3R's firmware might record audio, so is worth asking, and
   // whether its version alone says it does (Shimmer3RClient.supportsAudio
   // applies both).

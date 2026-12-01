@@ -82,7 +82,8 @@ import {
   shimmer3ControlMessageLength,
   shimmer3SupportsStatusRequest,
   shimmer3SupportsBatteryRequest,
-  shimmer3SupportsSetFeature,
+  shimmer3SupportsRebootOnDisconnect,
+  shimmer3RebootOnDisconnectRefusal,
   SHIMMER3_STATUS_PAYLOAD_BYTES,
   type Shimmer3InquiryResult,
   type Shimmer3StreamSchema,
@@ -1469,20 +1470,20 @@ export class Shimmer3Client extends BaseShimmerClient {
    * active SD recording, and clears the request either way - it is strictly
    * one-shot and never carries into a later disconnect.
    *
-   * Requires firmware with FEATURE_REBOOT_ON_DISCONNECT support; firmware
-   * with SET_FEATURE but not this feature NACKs it. Firmware older than
-   * SET_FEATURE itself ({@link shimmer3SupportsSetFeature}) is not sent it,
-   * and this throws: there the bytes would run as commands and be ACKed.
+   * Needs the release that brought the names record: LogAndStream v1.01.004
+   * on a Shimmer3, v1.01.009 on a Shimmer3R
+   * ({@link shimmer3SupportsRebootOnDisconnect}). On older firmware this
+   * throws without sending anything. Firmware that has SET_FEATURE but not
+   * this feature would NACK it, and firmware older than SET_FEATURE would run
+   * the bytes as commands and ACK them.
    */
   async setRebootOnDisconnect(enabled: boolean): Promise<void> {
     const link = this._link.current;
     if (!this._linkLive) throw new Error('Not connected');
     const fw = this.firmwareVersion;
     const hw = this.deviceVersion?.hardwareVersion;
-    if (fw == null || hw == null || !shimmer3SupportsSetFeature(fw, hw)) {
-      throw new Error(
-        'Reboot-on-disconnect needs SET_FEATURE (LogAndStream v1.00.017 on a Shimmer3, v1.00.052 on a Shimmer3R)',
-      );
+    if (fw == null || hw == null || !shimmer3SupportsRebootOnDisconnect(fw, hw)) {
+      throw new Error(shimmer3RebootOnDisconnectRefusal(fw));
     }
     this._emitStatus(`SET_FEATURE reboot-on-disconnect=${enabled ? 1 : 0} → waiting for ACK…`);
     await this._writeExpectingAck(

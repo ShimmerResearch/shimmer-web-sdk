@@ -546,6 +546,44 @@ export function shimmer3SupportsSetFeature(
 }
 
 /**
+ * Whether this firmware can arm a reboot on disconnect (SET_FEATURE feature 2,
+ * FEATURE_REBOOT_ON_DISCONNECT): LogAndStream 1.1.9 on a Shimmer3R and 1.1.4
+ * on a Shimmer3. The feature came with the names record (log-and-stream-common
+ * DEV-949, `a62f315`), well after SET_FEATURE itself
+ * ({@link shimmer3SupportsSetFeature}). shimmer-host-core gates it at the same
+ * release (`names::unsupported`).
+ *
+ * Firmware between the two has SET_FEATURE but only features 0 and 1, and
+ * NACKs any other (`ShimBt_processCmd`, `sendNack = 1`). Firmware older than
+ * SET_FEATURE would run the bytes as commands. So neither is sent it.
+ */
+export function shimmer3SupportsRebootOnDisconnect(
+  fw: Shimmer3FwVersion,
+  hardwareVersion: number,
+): boolean {
+  return (
+    isVersionAtLeast(fw, hardwareVersion, HW_ID.SHIMMER_3R, FW_ID.LOGANDSTREAM, 1, 1, 9) ||
+    isVersionAtLeast(fw, hardwareVersion, HW_ID.SHIMMER_3, FW_ID.LOGANDSTREAM, 1, 1, 4)
+  );
+}
+
+/**
+ * The error text both clients refuse reboot-on-disconnect with, when
+ * {@link shimmer3SupportsRebootOnDisconnect} says no. It names the release
+ * needed, and the device's firmware when it is known.
+ */
+export function shimmer3RebootOnDisconnectRefusal(fw: Shimmer3FwVersion | null): string {
+  const has =
+    fw == null
+      ? 'its firmware version could not be read'
+      : `this firmware is v${fw.major}.${String(fw.minor).padStart(2, '0')}.${String(fw.internal).padStart(3, '0')}`;
+  return (
+    'Reboot-on-disconnect needs the release that brought the names record ' +
+    `(LogAndStream v1.01.004 on a Shimmer3, v1.01.009 on a Shimmer3R); ${has}`
+  );
+}
+
+/**
  * Whether this firmware might record audio (DEV-99), and so is worth asking:
  * Shimmer3R LogAndStream v1.01.025 or later. False rules it out without
  * sending anything. True from v1.01.026 means yes

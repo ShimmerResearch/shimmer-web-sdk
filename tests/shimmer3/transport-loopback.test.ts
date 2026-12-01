@@ -199,8 +199,10 @@ describe('Shimmer3Client setRebootOnDisconnect', () => {
     return { t, client };
   }
 
-  it('arms the reboot on firmware with SET_FEATURE (LogAndStream 1.0.17 on)', async () => {
-    const { t, client } = await connectedAt(1, 0, 17);
+  // DEV-1655: the feature came with the names record, LogAndStream v1.01.004 on
+  // a Shimmer3, not with SET_FEATURE (v1.00.017).
+  it('arms the reboot from the names release (LogAndStream 1.1.4 on)', async () => {
+    const { t, client } = await connectedAt(1, 1, 4);
     t.setOnWrite((bytes, tr) => {
       if (bytes[0] === OPCODES.SET_FEATURE) setTimeout(() => tr.notify([ACK]), 0);
     });
@@ -209,13 +211,31 @@ describe('Shimmer3Client setRebootOnDisconnect', () => {
     expect(Array.from(cmd.bytes)).toEqual([OPCODES.SET_FEATURE, 2, 1]);
   });
 
-  it('sends nothing to older firmware, which would ACK the bytes as commands', async () => {
+  for (const [minor, internal] of [
+    [1, 3],
+    [0, 17],
+  ]) {
+    const tag = `v1.${String(minor).padStart(2, '0')}.${String(internal).padStart(3, '0')}`;
+    it(`sends nothing to ${tag}, which has SET_FEATURE but would NACK the feature`, async () => {
+      const { t, client } = await connectedAt(1, minor, internal);
+      t.setOnWrite((bytes, tr) => {
+        // Features 0 and 1 only before the names record
+        if (bytes[0] === OPCODES.SET_FEATURE) setTimeout(() => tr.notify([NACK]), 0);
+      });
+      await expect(client.setRebootOnDisconnect(true)).rejects.toThrow(
+        `(LogAndStream v1.01.004 on a Shimmer3, v1.01.009 on a Shimmer3R); this firmware is ${tag}`,
+      );
+      expect(t.writes.some((w) => w.bytes[0] === OPCODES.SET_FEATURE)).toBe(false);
+    });
+  }
+
+  it('sends nothing to firmware older than SET_FEATURE, which would ACK the bytes as commands', async () => {
     const { t, client } = await connectedAt(1, 0, 16);
     t.setOnWrite((bytes, tr) => {
       // 0xB7 and 0x02 are dropped; 0x01 is INQUIRY_COMMAND, which is ACKed.
       if (bytes[0] === OPCODES.SET_FEATURE) setTimeout(() => tr.notify([ACK, ...INQUIRY_MSG]), 0);
     });
-    await expect(client.setRebootOnDisconnect(true)).rejects.toThrow(/SET_FEATURE/);
+    await expect(client.setRebootOnDisconnect(true)).rejects.toThrow(/names record/);
     expect(t.writes.some((w) => w.bytes[0] === OPCODES.SET_FEATURE)).toBe(false);
   });
 });
