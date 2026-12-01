@@ -179,6 +179,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **The rule is shimmer-host-core's** (`set_timeline_rtc_set`): every status the device reports, read or pushed, says whether the clock is set, and a clock write (`setRtcTime`) sets it. A status that hasn't said leaves the clock read in use. `StreamTimeline.setClockSet()` and `clockSet` take it. The rule applies to the exact anchor as well as the estimate. A stream already placed is not moved.
   - **`getRtcTime` reads the status** once per link, after the clock, when no status has said yet. shimmer-host-core reads it in its handshake. On firmware without the status command, or if the read fails, nothing changes.
   - **Found on the bench:** after a reset, two Base6 Shimmer3s (RN42 units, on 1 Dec 2026) read about 19 minutes after 1970.
+  - Version 0.5.40. Not vendored here; no release is meant to follow on its own.
 
 - **SD Logging's Start-up and Duration subgroups are filled.** They were declared with the field schema and never had a field, so a host drew two empty panels. Start-up holds Start Logging On Button Press and Single-Touch Start, Duration the two experiment-length fields.
 - **The TCXO is no longer in the field schema.** No LogAndStream build supports it and the firmware clears ExperimentConfig1 bit 4 when it takes a configuration (`ShimConfig_checkAndCorrectConfig`, `#if !IS_SUPPORTED_TCXO`). `applyTcxoRule(image, layout)` clears it the same way, so a host writes what the sensor reads back.
