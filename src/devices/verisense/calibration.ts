@@ -31,6 +31,12 @@
  * Calibration math (ASM-DES04 §8): output = K·R·physical + b, so the host
  * recovers physical = R⁻¹·K⁻¹·(raw − b). K is the diagonal sensitivity, R the
  * rotation into the common ASM axes, b the offset bias.
+ *
+ * The blob's `align` is already R⁻¹, the matrix to apply (the firmware seeds it
+ * so), and {@link applyImuCalibration} applies it as it is. The Java driver and
+ * shimmer-host-core hold R itself and invert it. A default written into a
+ * decoder must therefore be the applied form too (`calibrationDefaults.ts`,
+ * DEV-1633).
  */
 
 import { u16le_at, f32le, crc16_ccitt_false } from './protocolUtils.js';

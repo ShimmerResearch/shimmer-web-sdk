@@ -38,6 +38,12 @@ export {
   WebSerialTransport,
   LoopbackTransport,
 } from './core/transport/index.js';
+// The control lines a serial port is opened with, as Consensys opens it (DEV-1636)
+export {
+  consensysSerialControlLines,
+  FTDI_USB_VENDOR_ID,
+  type SerialControlLines,
+} from './core/transport/serialControlLines.js';
 export type {
   ShimmerTransport,
   ShimmerTransportKind,
@@ -247,6 +253,8 @@ export {
   SHIMMER3_FACTORY_TEST_TYPES,
   shimmer3FactoryTestTypeInfo,
   requireShimmer3FactoryTestType,
+  shimmer3FactoryTestRefusal,
+  SHIMMER3_FACTORY_TEST_MIN_FIRMWARE,
   buildSetFactoryTestCommand,
   classifyLiteProtocolAck,
 } from './devices/shimmer3r/factoryTest.js';
@@ -307,6 +315,7 @@ export {
   SD_BLOCK_PAYLOAD_MIN,
   SD_BLOCK_PAYLOAD_MAX,
   SD_BLOCK_PAYLOAD_DEFAULT,
+  SD_ABORT_WAIT_MS,
   SdTransferError,
   sdStatusToString,
   sdXferStatusToString,
@@ -490,6 +499,7 @@ export {
   SHIMMER3_SAMPLING_RATES_HZ,
   samplingRateToDivisor,
   divisorToSamplingRate,
+  correctShimmerSamplingRate,
   SHIMMER3_SENSOR_LABELS,
   shimmer3SensorLabel,
 } from './devices/shimmer3/sensorOptions.js';
@@ -642,6 +652,9 @@ export {
   LIS2DW12_LOW_POWER_MAX_HZ,
   deriveLis2dw12AccelRate,
   deriveLis2dw12ConfigOnEnableChange,
+  MPU9X50_RATE_LOW_POWER,
+  deriveMpu9x50GyroAccelRate,
+  deriveMpu9x50RateOnEnableChange,
 } from './devices/infomem/index.js';
 export type { Lis2dw12AccelDefaults } from './devices/infomem/index.js';
 
@@ -684,6 +697,7 @@ export type {
   InfoMemFieldDefinition,
   InfoMemFieldGroup,
   InfoMemFieldSubgroup,
+  InfoMemFieldsForOptions,
 } from './devices/infomem/index.js';
 
 // ADS1292R ExG register codec (Shimmer3 / Shimmer3R) — the ECG/EMG/respiration
@@ -729,11 +743,13 @@ export {
   RESPIRATION_CONTROL_LABELS,
   RLD_REFERENCE_SIGNAL_LABELS,
   REFERENCE_ELECTRODE_OPTIONS,
+  REFERENCE_ELECTRODE_OPTIONS_BY_MODE,
   // Presets: the driver's reference register arrays, detection, and the apply
   // side (resolution flags, rate coupling, conflicting-sensor clearing).
   EXG_PRESET_ARRAYS,
   exgResolutionFromSensors,
   detectExgPreset,
+  detectExgReferenceMode,
   exgPresetLabel,
   applyExgPreset,
   clearExgResolutionFlags,
@@ -761,6 +777,7 @@ export {
   LEAD_OFF_DETECTION_OPTIONS,
   RESPIRATION_FREQUENCY_OPTIONS,
   respirationPhaseOptions,
+  exgReferenceElectrodeOptions,
   exgKnobOptions,
   isExgRespirationEnabled,
   updateExgSetting,
@@ -782,9 +799,11 @@ export type {
   ExgStatusBits,
   DecodedExgRegisters,
   ExgFieldName,
+  ExgReferenceMode,
   ExgPreset,
   ExgResolution,
   ExgApplyInput,
+  ExgApplyBoard,
   ExgApplyResult,
   ApplicableExgPreset,
   ExgChipIndex,
@@ -815,6 +834,10 @@ export {
   GyroOnTheFlyCal,
   gyroOnTheFlyWindow,
   isGyroOnTheFlyEnabled,
+  STALE_KXTC9_DEFAULT_OFFSET,
+  STALE_KXTC9_DEFAULT_SENSITIVITY,
+  STALE_LN_ACCEL_DEFAULT_WARNING,
+  isStaleKxtc9DefaultCalibration,
 } from './devices/calibration/index.js';
 export type {
   GyroOnTheFlyInfo,
@@ -916,6 +939,7 @@ export {
   INVALID_ZERO_WINDOW_TICKS,
   REORDER_PERIODS,
   MAX_WINDOW_DIVISOR,
+  ESTIMATE_WINDOW_MS,
   reorderWindowTicks,
 } from './core/StreamTimeline.js';
 export type {
@@ -925,6 +949,10 @@ export type {
   TimestampBits,
   StreamTimelineOptions,
 } from './core/StreamTimeline.js';
+// Holding a Shimmer3's first half-second of samples while its estimated anchor
+// settles, for a host that stamps frames itself.
+export { SettlingHold } from './core/SettlingHold.js';
+export type { SettlingHoldOptions } from './core/SettlingHold.js';
 
 // Which sensors can be enabled together, which need the expansion rail, and
 // which need a particular board. Pure, so a configuration editor can consult it
@@ -1224,6 +1252,16 @@ export {
   supportsVerisenseBluetoothOff,
   isVerisenseBluetoothEnabled,
   enforceVerisenseBluetoothOffFirmwareGuard,
+  VERISENSE_PPG_ENABLE_KEYS,
+  VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW,
+  verisensePpgNeedsAlgorithmHub,
+  checkVerisenseAlgorithmHubConfig,
+  VERISENSE_LSM6DSV_OP_MODES_MIN_FW,
+  VERISENSE_LSM6DSV_OP_MODE_XL,
+  VERISENSE_LSM6DSV_OP_MODE_G,
+  verisenseLsm6dsvAccelOdrForOpMode,
+  verisenseLsm6dsvGyroOdrForOpMode,
+  checkVerisenseLsm6dsvConfig,
   VERISENSE_SENSOR_ENABLE_FIELDS,
   VERISENSE_OPERATIONAL_FIELD_GROUPS,
   VERISENSE_OPERATIONAL_FIELD_FALLBACK_GROUP_ID,
@@ -1280,6 +1318,10 @@ export type {
   VerisenseBleOptimizationResult,
   VerisenseAdvertisedNameParts,
   VerisenseImuGeneration,
+  VerisenseAlgorithmHubConfigIssue,
+  VerisenseAlgorithmHubConfigIssueCode,
+  VerisenseLsm6dsvConfigIssue,
+  VerisenseLsm6dsvConfigIssueCode,
   VerisenseSensorRateDefaultField,
   VerisenseSensorRateDefaultGroup,
   VerisenseBleSyncSchedule,
@@ -1371,6 +1413,8 @@ export {
   getVerisenseCalibrationSensors,
   buildDefaultVerisenseCalibrationSet,
   getVerisenseCalibrationSensorAvailability,
+  defaultVerisenseImuCalibration,
+  VERISENSE_DEFAULT_CALIBRATION_WARNING,
 } from './devices/verisense/calibrationDefaults.js';
 export type {
   VerisenseCalibrationRange,
@@ -1423,11 +1467,66 @@ export { SensorLSM6DS3 } from './devices/verisense/sensors/SensorLSM6DS3.js';
 export type { LSM6DS3Sample } from './devices/verisense/sensors/SensorLSM6DS3.js';
 export { SensorLSM6DSV } from './devices/verisense/sensors/SensorLSM6DSV.js';
 export type { LSM6DSVSample } from './devices/verisense/sensors/SensorLSM6DSV.js';
-export { SensorPPG } from './devices/verisense/sensors/SensorPPG.js';
-export type { PPGSample, PPGChannelSample } from './devices/verisense/sensors/SensorPPG.js';
+export {
+  SensorPPG,
+  VERISENSE_PPG_CHANNELS,
+  VERISENSE_PPG_CHANNEL_BITS,
+  VERISENSE_PPG_STREAM_LED_CURRENT_BYTES,
+} from './devices/verisense/sensors/SensorPPG.js';
+export type {
+  PPGSample,
+  PPGChannelSample,
+  PPGChannel,
+} from './devices/verisense/sensors/SensorPPG.js';
+export {
+  VERISENSE_HUB_PPG_CHANNELS,
+  VERISENSE_HUB_PPG_CHANNEL_BITS,
+  VERISENSE_HUB_PPG_CHANNELS_MIN_FW,
+  VERISENSE_HUB_PPG_RATE_HZ,
+  VERISENSE_HUB_PPG_FAST_RATE_HZ,
+  VERISENSE_HUB_PPG_FAST_MIN_PPG_SR,
+  VERISENSE_HUB_PPG_FULL_SCALE,
+  VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING,
+  supportsVerisenseHubPpgChannels,
+  verisenseHubPpgChannels,
+  verisenseHubPpgBlockChannels,
+  verisenseHubPpgRateHz,
+  verisenseHubPpgLegacyColumns,
+  // The firmware-controlled PPG (DEV-1624)
+  VERISENSE_PPG_FW_CONTROL_BIT,
+  VERISENSE_PPG_FW_CONTROL_MIN_FW,
+  supportsVerisensePpgFwControl,
+  verisensePpgFwControlActive,
+  verisenseHubPpgFwControl,
+  decodeVerisensePpgFwControlHeader,
+  // Both photodiodes per colour (DEV-1629)
+  VERISENSE_PPG_BOTH_PDS_BIT,
+  VERISENSE_PPG_BOTH_PDS_MIN_FW,
+  VERISENSE_HUB_PPG_PHOTODIODES,
+  supportsVerisensePpgBothPds,
+  verisensePpgBothPdsActive,
+  verisenseHubPpgBothPds,
+  decodeVerisensePpgBothPdsHeader,
+  // The firmware-controlled PPG's rate (DEV-1624)
+  VERISENSE_PPG_SR_HZ,
+  VERISENSE_PPG_SMP_AVE,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLK_HZ,
+  VERISENSE_PPG_FW_CONTROL_FRAME_CLOCKS,
+  verisensePpgFwControlRate,
+} from './devices/verisense/hubPpg.js';
+export type {
+  VerisenseHubPpgChannel,
+  VerisenseHubPpgLedCounts,
+  VerisenseHubPpgLedMa,
+  VerisensePpgFwControlHeader,
+  VerisensePpgFwControlRate,
+} from './devices/verisense/hubPpg.js';
 export { SensorVD6283 } from './devices/verisense/sensors/SensorVD6283.js';
 export type { VD6283Sample } from './devices/verisense/sensors/SensorVD6283.js';
-export { SensorMAX32674 } from './devices/verisense/sensors/SensorMAX32674.js';
+export {
+  SensorMAX32674,
+  MAX32674_TENTHS_PER_UNIT,
+} from './devices/verisense/sensors/SensorMAX32674.js';
 export type { MAX32674Sample } from './devices/verisense/sensors/SensorMAX32674.js';
 export { SensorMLX90632 } from './devices/verisense/sensors/SensorMLX90632.js';
 export type { MLX90632Sample } from './devices/verisense/sensors/SensorMLX90632.js';

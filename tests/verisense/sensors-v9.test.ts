@@ -118,9 +118,9 @@ describe('SensorMAX32674 (algo hub, id 8)', () => {
       ...u16(100),
       ...u16(0x10000 - 200),
       ...u16(300), // accel x=100, y=-200, z=300
-      ...u16(72), // hr
+      ...u16(723), // hr, tenths of a bpm
       95, // hr conf
-      ...u16(98), // spo2
+      ...u16(981), // spo2, tenths of a percent
       90, // spo2 conf
       2, // activity
       1, // scd
@@ -129,12 +129,27 @@ describe('SensorMAX32674 (algo hub, id 8)', () => {
     expect(out).toHaveLength(1);
     expect(out[0]).not.toHaveProperty('ppg');
     expect(out[0].accel.raw).toEqual([100, -200, 300]);
-    expect(out[0].hr).toBe(72);
+    expect(out[0].hr).toBe(72.3);
+    expect(out[0].hrRaw).toBe(723);
     expect(out[0].hrConfidence).toBe(95);
-    expect(out[0].spo2).toBe(98);
+    expect(out[0].spo2).toBe(98.1);
+    expect(out[0].spo2Raw).toBe(981);
     expect(out[0].spo2Confidence).toBe(90);
     expect(out[0].activityClass).toBe(2);
     expect(out[0].scdContactState).toBe(1);
+  });
+
+  it('reads the bench readings as bpm, not tenths (DEV-1611)', () => {
+    // D727 (SR68-10, v2.01.005) on 29 Nov 2026 sent 590-1450, which the
+    // console showed as "860 bpm".
+    const s = new SensorMAX32674();
+    const sample = (hr: number) => [0, 0, 0, 0, 0, 0, ...u16(hr), 100, 0, 0, 0, 0, 1];
+    const out = s.parsePayload(
+      Uint8Array.from([3, ...sample(590), ...sample(860), ...sample(1450)]),
+    );
+    expect(out.map((o) => o.hr)).toEqual([59, 86, 145]);
+    expect(out.map((o) => o.hrRaw)).toEqual([590, 860, 1450]);
+    expect(out.map((o) => o.spo2)).toEqual([0, 0, 0]); // no SpO2 in WHRM mode
   });
 
   it('applies algo-hub enable bit from op-config', () => {
@@ -147,9 +162,10 @@ describe('SensorMAX32674 (algo hub, id 8)', () => {
 });
 
 describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
-  it('decodes N x (3 x u24) green/IR/red channels with no count prefix', () => {
+  it('before firmware 2.2.0, decodes N x (3 x u24) green/IR/red with no count prefix', () => {
     const s = new SensorPPG();
     s.setHubMode(true);
+    s.setFirmwareVersion({ major: 2, minor: 1, internal: 5 });
     const bytes = Uint8Array.from([
       ...u24(1000),
       ...u24(2000),
@@ -162,8 +178,32 @@ describe('SensorPPG hub mode (2nd-gen raw MAX86176 PPG, id 4)', () => {
     expect(out).toHaveLength(2);
     expect(out[0].leds).toEqual([1000, 2000, 3000]);
     expect(out[1].leds).toEqual([1001, 2001, 3001]);
+    expect(out[0].ledCounts).toEqual({ GREEN: 1000, IR: 2000, RED: 3000 });
     // hub mode does not emit named RED/IR/GREEN/BLUE channels
     expect(out[0]).not.toHaveProperty('RED');
+  });
+
+  it('from firmware 2.2.0, decodes [count] then the enabled channels only, signed (DEV-1593, DEV-1619)', () => {
+    const s = new SensorPPG();
+    s.setHubMode(true);
+    s.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
+    const op = createBlankVerisenseOperationalConfig();
+    op[OP_IDX.GEN_CFG_1] = 0x40 | 0x20; // PPG_GREEN_EN | PPG_RED_EN
+    s.applyOperationalConfig(op);
+    const bytes = Uint8Array.from([
+      2, // count
+      ...u24(1000),
+      ...u24(3000), // sample 0: green, red
+      ...u24(1001),
+      ...u24(-3001), // sample 1: green, red (bytes 47 F4 FF)
+    ]);
+    const out = s.parsePayload(bytes);
+    expect(out.map((o) => o.ledCounts)).toEqual([
+      { GREEN: 1000, RED: 3000 },
+      { GREEN: 1001, RED: -3001 },
+    ]);
+    // No [green, IR, red] triple without IR: it would be mislabelled.
+    expect(out[0].leds).toBeUndefined();
   });
 
   it('uses the 1st-gen named-channel layout when hub mode is off', () => {

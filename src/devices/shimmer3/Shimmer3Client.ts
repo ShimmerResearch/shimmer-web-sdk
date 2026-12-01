@@ -21,6 +21,8 @@ import {
 } from '../calibration/index.js';
 import { CHANNEL_UNITS } from '../../core/units.js';
 import { StreamTimeline, TICKS_PER_MS, type TimelineState } from '../../core/StreamTimeline.js';
+import { SettlingHold } from '../../core/SettlingHold.js';
+import { ArrivalLog } from '../../core/ArrivalLog.js';
 import { UNIX_TIMESTAMP_NAME } from '../calibration/streamChannels.js';
 import {
   msToRtcBytesLE,
@@ -46,6 +48,10 @@ import {
   type StreamCalibrationState,
 } from '../calibration/streamChannels.js';
 import { selectDumpCalibrations, type DumpCalibrationsByGroup } from '../calibration/sensorIds.js';
+import {
+  STALE_LN_ACCEL_DEFAULT_WARNING,
+  isStaleKxtc9DefaultCalibration,
+} from '../calibration/staleDefaults.js';
 import { summariseExgBanks } from '../exg/calibration.js';
 import { GyroOnTheFlyCal, gyroOnTheFlyInfo } from '../calibration/gyroOnTheFly.js';
 import type { ExgBanks } from '../exg/knobs.js';
@@ -83,6 +89,7 @@ import {
   type Shimmer3DeviceVersion,
   type Shimmer3FwVersion,
 } from './protocol.js';
+import { samplingRateToDivisor } from './samplingRate.js';
 import {
   EXG_BANK_LENGTH,
   EXG_CHIP1,
@@ -329,6 +336,21 @@ export class Shimmer3Client extends BaseShimmerClient {
    * anything older than LogAndStream 0.5.4.
    */
   private _timeline = new StreamTimeline({ timestampBits: 24 });
+
+  /**
+   * Holds a stream's first frames while an estimated anchor settles — the first
+   * half-second after {@link getRtcTime} — and gives them out moved to the
+   * fastest packet's placement (DEV-1646). Every other frame goes straight
+   * through. See {@link SettlingHold}.
+   */
+  /** When each byte in {@link _rxBuf} arrived, so a packet is timed by its arrival. */
+  private readonly _rxArrivals = new ArrivalLog();
+
+  private _streamHold = new SettlingHold<ObjectCluster>(
+    this._timeline,
+    (oc, shiftMs) => this._giveStreamFrame(oc, shiftMs),
+    { onError: (e) => this._log('onStreamFrame handler error (held frames)', e) },
+  );
 
   /** Whether {@link startStreaming} reads the real-world clock first. */
   anchorStreamClock = true;
@@ -645,6 +667,13 @@ export class Shimmer3Client extends BaseShimmerClient {
    * through disconnect() alone. Web Serial in Chrome is untested.
    */
   private _resetLinkProtocolState(): void {
+    /* Frames held while a Shimmer3's anchor settled came over this link and
+       are real: they go out before the link's end is reported, placed by the
+       fastest packet so far. A handler that ends the link from inside one
+       stops the rest. */
+    this._streamHold.release();
+    // Whether the clock was ever set is the device's, and the next link may be another's
+    this._timeline.setClockSet(null);
     this._rxBuf = new Uint8Array(0);
     this._streaming = false;
     this._streamStarting = false;
@@ -687,6 +716,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     if (!chunk || chunk.length === 0) return;
     this._log('Notify len=', chunk.length, 'data=', chunk);
     this._rxSeq += 1; // for quiescence detection
+    this._rxArrivals.append(chunk.length, Date.now(), this._rxBuf.length);
     this._rxBuf = concatU8(this._rxBuf, chunk);
 
     // While a residual-drain is in progress the drain loop owns the buffer:
@@ -823,7 +853,9 @@ export class Shimmer3Client extends BaseShimmerClient {
 
   /**
    * Set the sampling rate (SET_SAMPLING_RATE_COMMAND). The firmware takes a
-   * 16-bit divisor `floor(32768 / rateHz)`; identical to Shimmer3R.
+   * 16-bit divisor; this writes the one the Java driver writes for the rate
+   * ({@link samplingRateToDivisor}, DEV-1631), so 100 Hz gives 327 and runs
+   * at 100.21 Hz. `appliedHz` is the rate the device will sample at.
    */
   async setSamplingRate(
     rateHz: number,
@@ -834,8 +866,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     }
     if (!this._linkLive) throw new Error('Not connected');
 
-    let divisor = Math.floor(32768 / rateHz);
-    divisor = Math.max(1, Math.min(0xffff, divisor));
+    const divisor = samplingRateToDivisor(rateHz);
     const cmd = new Uint8Array([
       OPCODES.SET_SAMPLING_RATE_COMMAND,
       divisor & 0xff,
@@ -1001,11 +1032,17 @@ export class Shimmer3Client extends BaseShimmerClient {
    * packet timestamp is the low 24 bits of this very value, a Shimmer3 leaves a
    * host to estimate where the counter stood when the reply was composed. This
    * anchors the stream timeline accordingly — `rwc-estimated`, carrying half
-   * the round trip as its uncertainty.
+   * the round trip as its uncertainty. Each stream after it is placed by its
+   * packet with the least delay in the first half-second, so that much of it is
+   * held and given out together (DEV-1646; `ESTIMATE_WINDOW_MS`).
    *
-   * HARDWARE-VERIFY: not run on a real Shimmer3. Until DEV-1135 this client's
-   * framer could not size RWC_RESPONSE, so the call has never completed against
-   * a device.
+   * Run on real Shimmer3s on 1 Dec 2026 (DEV-1646, bench-tools
+   * `shimmer/shimmer3-estimate-anchor.mjs`): B8B6 (RN42 v4.77, LogAndStream
+   * v1.01.014), D1E8 (RN42 v6.15), 67A0 (RN4678 V1.00.5) and A615 (RN4678
+   * V1.23), the last three on v1.01.013, over classic Bluetooth: twelve reads,
+   * and twelve streams placed within their stated uncertainty. Until DEV-1135
+   * this client's framer could not size
+   * RWC_RESPONSE, so the call had never completed against a device before.
    *
    * @throws Error when not connected, while streaming, or when the firmware
    *   does not serve the command.
@@ -1033,7 +1070,28 @@ export class Shimmer3Client extends BaseShimmerClient {
       // Never aligned on a Shimmer3: see the docblock above.
       aligned: false,
     });
+    await this._learnClockSet(link);
     return { ticks, unixMs: Number(ticks) / TICKS_PER_MS };
+  }
+
+  /**
+   * Read the status once a link, after a clock read, if no status has said
+   * yet whether the clock was ever set: a clock never set anchors no stream,
+   * which is then placed on this host's clock (see
+   * `StreamTimeline.setClockSet`). Every status this link reports keeps it
+   * current after that, and a clock write sets it.
+   *
+   * Best-effort: a read that fails leaves it unknown, and the clock read is
+   * used, as it always was. shimmer-host-core reads the status in its
+   * handshake for the same purpose.
+   */
+  private async _learnClockSet(link: number): Promise<void> {
+    if (this._timeline.clockSet !== null || !this._link.isCurrent(link)) return;
+    try {
+      await this.getStatus();
+    } catch (e) {
+      this._log('getRtcTime: status not read; the clock read is used as it is', e);
+    }
   }
 
   /**
@@ -1055,6 +1113,8 @@ export class Shimmer3Client extends BaseShimmerClient {
     cmd.set(msToRtcBytesLE(unixMs), 1);
     await this._writeExpectingAck(cmd, SHIMMER3_DEFAULTS.ACK_TIMEOUT_MS, link);
     this._timeline.clearAnchor();
+    // Set now, whatever the last status said: a clock read after this anchors a stream.
+    this._timeline.setClockSet(true);
     this._emitStatus('RWC set');
   }
 
@@ -1095,6 +1155,8 @@ export class Shimmer3Client extends BaseShimmerClient {
        0.25 s and reads an ordinary 1.8 s gap as a reorder. Zero means the
        inquiry has not run, and `null` says so rather than passing it on. */
     this._timeline.setSamplingRateHz(this.samplingRateHz > 0 ? this.samplingRateHz : null);
+    // Nothing is held by now - a stop gives held frames out - but never across a reset.
+    this._streamHold.release();
     this._timeline.reset();
     /* The on-the-fly gyro window is round(fs) samples, sized when a stream
        starts (Java's initializeAlgorithms). What it already holds is kept, as
@@ -1318,6 +1380,9 @@ export class Shimmer3Client extends BaseShimmerClient {
         enabledSensors: this.enabledSensors,
         samplingRateHz: this.samplingRateHz,
         hardwareVersion: this.deviceVersion?.hardwareVersion,
+        // Decides chip 1's oscillator-clock bit the Java way when the board has
+        // been read; without it the bit the device already holds is kept.
+        expansionBoard: this.expansionBoard,
       },
       preset,
       resolution,
@@ -1463,6 +1528,8 @@ export class Shimmer3Client extends BaseShimmerClient {
   ): Promise<Shimmer3DeviceStatus> {
     const rsp = await this._readInstream('status', timeoutMs);
     const status = parseShimmer3StatusBytes(rsp.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES));
+    // A clock never set anchors no stream (StreamTimeline.setClockSet)
+    this._timeline.setClockSet(status.rtcSet);
     this._emitStatus(
       `Status: docked=${status.docked} sensing=${status.sensing} ` +
         `logging=${status.sdLogging} streaming=${status.streaming} ` +
@@ -1614,6 +1681,9 @@ export class Shimmer3Client extends BaseShimmerClient {
    */
   private _maybeEmitDeviceStatus(msg: Uint8Array): void {
     if (msg[0] !== OPCODES.INSTREAM_CMD_RESPONSE || msg[1] !== OPCODES.STATUS_RESPONSE) return;
+    const status = parseShimmer3StatusBytes(msg.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES));
+    // A push says whether the clock is set as well as a read does
+    this._timeline.setClockSet(status.rtcSet);
     // Somebody's answer, not news: getStatus reports it to its own caller.
     // Cleared here, as the reply goes past, so that a push right behind it in
     // the same read is still reported.
@@ -1623,9 +1693,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     }
     if (!this.onDeviceStatus) return;
     try {
-      this.onDeviceStatus(
-        parseShimmer3StatusBytes(msg.subarray(2, 2 + SHIMMER3_STATUS_PAYLOAD_BYTES)),
-      );
+      this.onDeviceStatus(status);
     } catch (e) {
       // `drainByteStream`'s onMessage must not throw (core/framing.ts).
       this._log('onDeviceStatus handler error', e);
@@ -2012,6 +2080,10 @@ export class Shimmer3Client extends BaseShimmerClient {
     if (this._rxBuf.length) {
       this._log('stop drain: discarding', this._rxBuf.length, 'residual byte(s)');
     }
+    /* A stream stopped inside its first half-second still gives out what it
+       held, before it is reported stopped. */
+    this._streamHold.release();
+    if (!this._link.isCurrent(link)) return;
     this._streaming = false;
     this._rxBuf = new Uint8Array(0);
     this._emitStatus('Streaming stopped.');
@@ -2083,7 +2155,13 @@ export class Shimmer3Client extends BaseShimmerClient {
           oc.add('TIMESTAMP', ts, CHANNEL_UNITS.TICKS, 'raw');
           /* Unwrap the counter — every 2 s on older firmware, every 512 s on
              newer — and place it on a wall clock when anchored. */
-          const stamped = this._timeline.stamp(ts, Date.now());
+          /* Decoded now, but it arrived with the read that carried its last
+             byte, up to a sample period ago: a packet is decoded only once
+             the next one's preamble is in. A Shimmer3's estimated anchor
+             judges delay by the arrival (DEV-1646). */
+          const now = Date.now();
+          const arrival = this._rxArrivals.at(buf.length, frameBytes - 1) ?? now;
+          const stamped = this._timeline.stamp(ts, now, arrival);
           oc.timestampValid = !stamped.invalid;
           oc.add('TIMESTAMP', stamped.deviceMs, CHANNEL_UNITS.MILLISECONDS, 'cal');
           if (stamped.unixMs !== null) {
@@ -2122,7 +2200,8 @@ export class Shimmer3Client extends BaseShimmerClient {
 
           this._lastTs = ts;
           this._calibrateData(oc);
-          this.onStreamFrame?.(oc);
+          // Held, while a Shimmer3's estimated anchor settles; otherwise given out now.
+          this._streamHold.offer(oc, stamped);
           if (!this._link.isCurrent(link)) return;
           buf = buf.subarray(frameBytes);
         } catch (e) {
@@ -2136,6 +2215,24 @@ export class Shimmer3Client extends BaseShimmerClient {
       buf = buf.subarray(1); // resync
     }
     this._rxBuf = buf.length ? new Uint8Array(buf) : new Uint8Array(0);
+  }
+
+  /**
+   * Give one decoded frame to {@link onStreamFrame}, its wall-clock time moved
+   * by `shiftMs` — non-zero only for a frame held while a Shimmer3's estimated
+   * anchor settled ({@link _streamHold}).
+   *
+   * @returns false when the handler ended the link, so nothing more of it is
+   *   given out.
+   */
+  private _giveStreamFrame(oc: ObjectCluster, shiftMs: number): boolean {
+    const link = this._link.current;
+    if (shiftMs !== 0) {
+      const unix = oc.get(UNIX_TIMESTAMP_NAME, 'cal');
+      if (unix) unix.value += shiftMs;
+    }
+    this.onStreamFrame?.(oc);
+    return this._link.isCurrent(link);
   }
 
   /** The calibration state one decoded frame is converted against. */
@@ -2172,8 +2269,32 @@ export class Shimmer3Client extends BaseShimmerClient {
     this._exgBanks = null;
     this._exgBanksSource = null;
     this._pressureCalibration = null;
+    this._staleLnAccelWarned = false;
     // Its estimates are of the old device's gyro, against the old calibration.
     this._gyroOnTheFly.reset();
+  }
+
+  /** Whether this link has already warned of a stale LN accel record (DEV-1528). */
+  private _staleLnAccelWarned = false;
+
+  /**
+   * True when the low-noise accel is being calibrated against the pre-2025
+   * KXTC9-2050 default record (offset 2253, sensitivity 92), which reads about
+   * 17 % high. See `isStaleKxtc9DefaultCalibration`.
+   */
+  private _lnAccelCalibrationIsStaleDefault(): boolean {
+    return isStaleKxtc9DefaultCalibration(this._deviceCalibrations.lnAccel);
+  }
+
+  /**
+   * Say so, once per link, when the calibration now in force is that stale
+   * record (DEV-1528). It stays in force; see the Shimmer3R client's method of
+   * the same name for why.
+   */
+  private _warnIfStaleLnAccelCalibration(): void {
+    if (this._staleLnAccelWarned || !this._lnAccelCalibrationIsStaleDefault()) return;
+    this._staleLnAccelWarned = true;
+    this._emitStatus(STALE_LN_ACCEL_DEFAULT_WARNING);
   }
 
   /**
@@ -2195,6 +2316,7 @@ export class Shimmer3Client extends BaseShimmerClient {
       if (fromCommand && fromCommand.range === range) next[group] = fromCommand.cal;
     }
     this._deviceCalibrations = next;
+    this._warnIfStaleLnAccelCalibration();
   }
 
   /**
@@ -2243,6 +2365,7 @@ export class Shimmer3Client extends BaseShimmerClient {
         source,
         usingDefaultCalibration: source === 'default',
         unit: defaults.unit,
+        staleDefault: group === 'lnAccel' && this._lnAccelCalibrationIsStaleDefault(),
       };
     }
     const gyroBase =

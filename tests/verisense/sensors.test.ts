@@ -603,6 +603,11 @@ describe('SensorLSM6DSV', () => {
   // DEV-874 Bug 2: LSM6DSV gyro default scaling must use the ST angular-rate
   // sensitivity (4.375 mdps/LSB at ±125 dps, doubling per range), NOT FS/32768 —
   // the gyro does not span the 16-bit range at nominal full scale.
+  //
+  // DEV-1633: the default also applies the firmware's seeded alignment
+  // [[0,1,0],[0,0,1],[1,0,0]] ([y, z, x], as the Java driver and
+  // shimmer-host-core do), so a reading on the chip's X axis lands on cal[2];
+  // before SDK 0.5.36 the default applied none and it landed on cal[0].
   describe('gyro default scaling (DEV-874)', () => {
     /** One-entry LSM6DSV payload: 16-bit count then tag<<3 + xyz i16le. */
     const payloadFor = (tag: number, x: number): Uint8Array =>
@@ -621,7 +626,7 @@ describe('SensorLSM6DSV', () => {
     it('raw 32767 at ±500 dps reads ~573.4 dps (not 500.0)', () => {
       const sensor = configure(2); // ±500 dps
       const out = sensor.parsePayload(payloadFor(1, 32767));
-      expect(out[0].gyro?.cal[0]).toBeCloseTo(573.4, 1);
+      expect(out[0].gyro?.cal[2]).toBeCloseTo(573.4, 1);
     });
 
     it('sensitivity doubles per range from 4.375 mdps/LSB at ±125 dps', () => {
@@ -636,14 +641,16 @@ describe('SensorLSM6DSV', () => {
       for (const [code, dpsPerLsb] of expected) {
         const sensor = configure(code);
         const out = sensor.parsePayload(payloadFor(1, 1000));
-        expect(out[0].gyro?.cal[0]).toBeCloseTo(1000 * dpsPerLsb, 6);
+        expect(out[0].gyro?.cal[2]).toBeCloseTo(1000 * dpsPerLsb, 6);
       }
     });
 
-    it('accel default scaling is unchanged (FS/32768 · g)', () => {
+    it("accel default scaling is Java's 1671.665922915 LSB/(m/s²) at ±2 g", () => {
+      // DEV-1633: before SDK 0.5.36 this was FS/32768 · g, 0.058% higher than
+      // the Java driver's, shimmer-host-core's and the firmware seed's.
       const sensor = configure(2);
       const out = sensor.parsePayload(payloadFor(2, 32767));
-      expect(out[0].accel?.cal[0]).toBeCloseTo((2 / 32768) * 9.80665 * 32767, 3);
+      expect(out[0].accel?.cal[2]).toBeCloseTo(32767 / 1671.665922915, 10);
     });
   });
 
@@ -704,7 +711,7 @@ describe('SensorPPG', () => {
     expect(sensor.calibrateValue(1024)).toBeGreaterThanOrEqual(0);
   });
 
-  it('sets samplingRateHz from PPG_SR divided by the sample-averaging factor', () => {
+  it('1st gen: sets samplingRateHz from PPG_SR divided by the sample-averaging factor', () => {
     const sensor = new SensorPPG();
     expect(sensor.samplingRateHz).toBe(50); // constructor default
 
@@ -716,7 +723,7 @@ describe('SensorPPG', () => {
     expect(sensor.samplingRateHz).toBe(25); // 100 / 4
   });
 
-  it('uses the base PPG_SR when sample averaging is disabled', () => {
+  it('1st gen: uses the base PPG_SR when sample averaging is disabled', () => {
     const sensor = new SensorPPG();
     const op = new Uint8Array(72);
     op[60] = 3 << 2; // PPG_SR code 3 -> 400 Hz
@@ -724,5 +731,27 @@ describe('SensorPPG', () => {
     sensor.applyOperationalConfig(op);
 
     expect(sensor.samplingRateHz).toBe(400);
+  });
+
+  it('hub: 25 Hz, or 200 Hz from firmware 2.2.0 with PPG_SR >= 2, never PPG_SR / SMP_AVE (DEV-1612)', () => {
+    const op = new Uint8Array(72);
+    op[60] = 3 << 2; // PPG_SR code 3: 400 Hz by the 1st-gen rule
+    op[59] = 0;
+
+    const old = new SensorPPG();
+    old.setHubMode(true);
+    old.setFirmwareVersion({ major: 2, minor: 1, internal: 5 });
+    old.applyOperationalConfig(op);
+    expect(old.samplingRateHz).toBe(25); // older firmware ignores PPG_SR
+
+    const fast = new SensorPPG();
+    fast.setHubMode(true);
+    fast.setFirmwareVersion({ major: 2, minor: 2, internal: 0 });
+    fast.applyOperationalConfig(op);
+    expect(fast.samplingRateHz).toBe(200);
+
+    op[60] = 1 << 2; // PPG_SR code 1
+    fast.applyOperationalConfig(op);
+    expect(fast.samplingRateHz).toBe(25);
   });
 });

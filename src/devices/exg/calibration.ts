@@ -48,18 +48,27 @@ export const EXG_VREF_VOLTS: readonly [number, number] = Object.freeze([2.42, 4.
 /** Which resolution the enabled ExG sensor bits selected. */
 export type ExgSampleResolution = '24bit' | '16bit';
 
-/** Gain when the bank says setting 7, which the chip does not define. */
-const FALLBACK_GAIN = 6;
+/** The chip's own default gain, assumed when the host has not read the bank. */
+const DEFAULT_GAIN = 6;
 
 /**
- * The gain the bank selects for one channel, or {@link FALLBACK_GAIN} when the
- * setting is the undefined 7 (Java's `convertEXGGainSettingToValue` answers -1
- * there, `SensorEXG.java:2637-2656`; a negative gain would flip the signal, so
- * this SDK falls back to the chip's own default instead).
+ * The gain for setting 7, which the chip does not define: -1, as the Java
+ * driver's `convertEXGGainSettingToValue` answers (`SensorEXG.java:2637-2656`).
+ */
+const UNDEFINED_SETTING_GAIN = -1;
+
+/**
+ * The gain the bank selects for one channel, as the Java driver reads it:
+ * setting 7 is -1 (DEV-1635). The driver divides by that in its conversion
+ * (`ShimmerObject.buildMsg`, `ShimmerObject.java:1766-2012`), so a channel set
+ * to 7 calibrates at gain 1 with its sign inverted. shimmer-host-core does the
+ * same (`ExgChip::gain`, `exg_millivolts_per_count`). Until 0.5.33 this SDK
+ * used the chip's default, 6, there instead, so its millivolts were a sixth of
+ * Consensys's and the other way up.
  */
 function gainFor(bank: Uint8Array, channel: 1 | 2): number {
   const setting = readExgField(bank, channel === 1 ? 'ch1Gain' : 'ch2Gain');
-  return GAIN_VALUES[setting] ?? FALLBACK_GAIN;
+  return GAIN_VALUES[setting] ?? UNDEFINED_SETTING_GAIN;
 }
 
 /** The reference voltage the bank selects. */
@@ -83,7 +92,7 @@ export function exgChannelMillivoltFactor(
   channel: 1 | 2,
   resolution: ExgSampleResolution,
 ): number {
-  const gain = bank ? gainFor(bank, channel) : FALLBACK_GAIN;
+  const gain = bank ? gainFor(bank, channel) : DEFAULT_GAIN;
   const vref = bank ? vrefFor(bank) : EXG_VREF_VOLTS[0];
   return resolution === '24bit'
     ? (vref * 1000) / gain / (2 ** 23 - 1)
@@ -111,7 +120,9 @@ export function calibrateExgSample(
  */
 export interface ExgCalibrationSummary {
   vrefVolts: number;
+  /** The channel's gain; -1 for the undefined setting 7, as the Java driver reads it. */
   gainCh1: number;
+  /** The channel's gain; -1 for the undefined setting 7, as the Java driver reads it. */
   gainCh2: number;
 }
 
@@ -119,8 +130,8 @@ export interface ExgCalibrationSummary {
 export function summariseExgCalibration(bank: Uint8Array | null): ExgCalibrationSummary {
   return {
     vrefVolts: bank ? vrefFor(bank) : EXG_VREF_VOLTS[0],
-    gainCh1: bank ? gainFor(bank, 1) : FALLBACK_GAIN,
-    gainCh2: bank ? gainFor(bank, 2) : FALLBACK_GAIN,
+    gainCh1: bank ? gainFor(bank, 1) : DEFAULT_GAIN,
+    gainCh2: bank ? gainFor(bank, 2) : DEFAULT_GAIN,
   };
 }
 

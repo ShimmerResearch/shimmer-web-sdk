@@ -56,7 +56,11 @@ export const CHANNEL_UNITS = Object.freeze({
    * more precision than "local flux" for the result.
    */
   MAG: 'local_flux',
-  /** Microtesla. What the Verisense decoders emit for their magnetometer. */
+  /**
+   * Microtesla. What the Verisense LIS2MDL decoder labelled its magnetometer
+   * before SDK 0.5.36; it now emits {@link CHANNEL_UNITS.MAG}, as its values
+   * are in gauss (DEV-1633). Nothing in the SDK emits this now.
+   */
   MICRO_TESLA: 'uT',
   /**
    * A-weighted sound pressure level, in decibels: the Shimmer3R sound-level

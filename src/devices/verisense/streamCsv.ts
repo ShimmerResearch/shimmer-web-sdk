@@ -54,6 +54,12 @@ import {
   type CsvTableWriter,
 } from '../../core/csvRecorder.js';
 import { ensureDirectoryPath } from './protocolDataFlow.js';
+import {
+  VERISENSE_HUB_PPG_CHANNELS,
+  VERISENSE_HUB_PPG_PHOTODIODES,
+  type VerisenseHubPpgLedCounts,
+} from './hubPpg.js';
+import { CHANNEL_UNITS } from '../../core/units.js';
 import type { StreamPacket } from './VerisenseTypes.js';
 
 /** One data column of a Verisense stream file. */
@@ -135,6 +141,18 @@ function field(s: AnySample, ...path: string[]): unknown {
   let v: unknown = s;
   for (const p of path) v = (v as Record<string, unknown> | null | undefined)?.[p];
   return v;
+}
+
+/**
+ * A hub PPG sample's counts by channel: its `ledCounts`, or, for a sample that
+ * carries only the older `[green, IR, red]` `leds` triple, those three named.
+ */
+function hubLedCounts(s: AnySample): VerisenseHubPpgLedCounts | null {
+  const named = s?.ledCounts as VerisenseHubPpgLedCounts | undefined;
+  if (named && typeof named === 'object') return named;
+  const leds = s?.leds as readonly number[] | undefined;
+  if (Array.isArray(leds)) return { GREEN: leds[0], IR: leds[1], RED: leds[2] };
+  return null;
 }
 
 function layout(
@@ -260,20 +278,36 @@ export function verisenseStreamCsvLayout(
     }
 
     case '4': {
-      // SensorPPG. 2nd gen (hub) sends three raw LED counts in the order
-      // [green, IR, red]; 1st gen sends named channels, only the enabled ones.
-      if (Array.isArray(first?.leds)) {
-        const names = ['GREEN', 'IR', 'RED'];
-        return layout(
-          key,
-          'PPG',
-          sensorId,
-          names.map((n, i) => ({
-            header: `PPG_${n}`,
+      // SensorPPG. 2nd gen (hub) sends LED counts named in `ledCounts`: all
+      // three raw words before firmware 2.2.0, only the enabled ones from it,
+      // signed (DEV-1593, DEV-1619). A column per channel present, by name, so
+      // a block without green never puts IR under PPG_GREEN. Before 2.2.0 the
+      // IR and red columns hold what the firmware sent under those names (see
+      // VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING). 1st gen sends named
+      // channels, only the enabled ones. With PPG_BOTH_PDS (DEV-1629) each
+      // channel's second photodiode follows it, named for the diode
+      // (PPG_GREEN_PD3, PPG_IR_PD1, PPG_RED_PD1); PPG_GREEN/IR/RED keep the
+      // first, as without the bit.
+      const hubCounts = hubLedCounts(first);
+      if (hubCounts) {
+        const second = first?.secondPdCounts as VerisenseHubPpgLedCounts | undefined;
+        const defs: ColumnDef[] = [];
+        for (const ch of VERISENSE_HUB_PPG_CHANNELS) {
+          if (hubCounts[ch] === undefined) continue;
+          defs.push({
+            header: `PPG_${ch}`,
             unit: 'counts',
-            get: (s) => (s?.leds as number[] | undefined)?.[i],
-          })),
-        );
+            get: (s) => hubLedCounts(s)?.[ch],
+          });
+          if (second?.[ch] !== undefined) {
+            defs.push({
+              header: `PPG_${ch}_${VERISENSE_HUB_PPG_PHOTODIODES[ch][1]}`,
+              unit: 'counts',
+              get: (s) => (s?.secondPdCounts as VerisenseHubPpgLedCounts | undefined)?.[ch],
+            });
+          }
+        }
+        return layout(key, 'PPG', sensorId, defs);
       }
       const defs: ColumnDef[] = [];
       for (const ch of ['RED', 'IR', 'GREEN', 'BLUE']) {
@@ -287,7 +321,7 @@ export function verisenseStreamCsvLayout(
           },
           {
             header: `PPG_${ch}_cal`,
-            unit: c.units?.cal || 'scaled',
+            unit: c.units?.cal || 'nA',
             get: (s) => field(s, ch, 'cal'),
           },
         );
@@ -314,7 +348,8 @@ export function verisenseStreamCsvLayout(
         key,
         'Mag',
         sensorId,
-        tripleColumns('Mag', (s) => s?.mag as Triple, first, 'uT'),
+        // Gauss, Java's LOCAL_FLUX; 'uT' before SDK 0.5.36 (DEV-1633)
+        tripleColumns('Mag', (s) => s?.mag as Triple, first, CHANNEL_UNITS.MAG),
       );
 
     case '7':
@@ -335,9 +370,13 @@ export function verisenseStreamCsvLayout(
       // SensorMAX32674 (algorithm hub). Its accel is raw only.
       return layout(key, 'AlgoHub', sensorId, [
         ...tripleColumns('HubAccel', (s) => s?.accel as Triple, first, '', false),
+        // The hub reports HR and SpO2 in tenths (DEV-1611); the _raw columns
+        // carry those wire values.
         { header: 'HR', unit: 'bpm', get: (s) => s?.hr },
+        { header: 'HR_raw', unit: '0.1 bpm', get: (s) => s?.hrRaw },
         { header: 'HR_confidence', unit: '%', get: (s) => s?.hrConfidence },
         { header: 'SpO2', unit: '%', get: (s) => s?.spo2 },
+        { header: 'SpO2_raw', unit: '0.1 %', get: (s) => s?.spo2Raw },
         { header: 'SpO2_confidence', unit: '%', get: (s) => s?.spo2Confidence },
         { header: 'ActivityClass', unit: '', get: (s) => s?.activityClass },
         { header: 'SCD_ContactState', unit: '', get: (s) => s?.scdContactState },

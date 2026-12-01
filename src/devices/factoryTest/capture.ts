@@ -53,7 +53,13 @@ export type FactoryTestFailureReason =
   /** Another factory test is running, or its report is still draining. */
   | 'busy'
   /** The link dropped mid-test. */
-  | 'disconnected';
+  | 'disconnected'
+  /**
+   * The sensor's firmware does not run this suite: it would acknowledge it and
+   * print nothing (`shimmer3FactoryTestRefusal`). Refused before anything is
+   * sent.
+   */
+  | 'unsupported';
 
 /** An error raised by the factory-test runner, tagged with a machine-readable reason. */
 export class FactoryTestError extends Error {

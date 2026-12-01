@@ -261,9 +261,9 @@ describe('sampling rate <-> divisor', () => {
   it('round-trips every offered rate', () => {
     for (const hz of SHIMMER3_SAMPLING_RATES_HZ) {
       const applied = divisorToSamplingRate(samplingRateToDivisor(hz));
-      // The divisor is floored, so the applied rate is at or just above the
-      // request — never below it, which would silently undersample a trial.
-      expect(applied).toBeGreaterThanOrEqual(hz);
+      // The divisor is the Java driver's (DEV-1631), which below about 18 Hz
+      // can land just under the request: 10.2 Hz runs at 10.198 Hz. Until
+      // 0.5.32 the SDK floored it instead, so it never did.
       expect(applied).toBeCloseTo(hz, 1);
     }
   });
@@ -283,9 +283,11 @@ describe('sampling rate <-> divisor', () => {
   });
 
   it('reports the rate 10.2 Hz actually becomes', () => {
-    // The one offered rate the clock cannot hit exactly: 32768/3212.
-    expect(samplingRateToDivisor(10.2)).toBe(3212);
-    expect(divisorToSamplingRate(3212)).toBeCloseTo(10.2017, 3);
+    // The one offered rate the clock cannot hit exactly. Java corrects it to
+    // 32768/3212 = 10.2017, rounds that to 10.2 Hz and writes
+    // Math.round(32768/10.2) = 3213 (DEV-1631); the SDK floored to 3212.
+    expect(samplingRateToDivisor(10.2)).toBe(3213);
+    expect(divisorToSamplingRate(3213)).toBeCloseTo(10.1985, 3);
   });
 
   it('matches what the client applies, rather than a second opinion', async () => {
@@ -302,10 +304,11 @@ describe('sampling rate <-> divisor', () => {
     }
   });
 
-  it('clamps to the 16-bit divisor field', () => {
-    // Below 0.5 Hz the divisor would overflow; above 32768 Hz it would be 0.
-    expect(samplingRateToDivisor(0.0001)).toBe(0xffff);
-    expect(samplingRateToDivisor(1_000_000)).toBe(1);
+  it('clamps a rate to 1-2048 Hz, as the Java driver does', () => {
+    // ShimmerDevice.correctSamplingRate (DEV-1631). The SDK used to clamp the
+    // divisor to its 16-bit field instead: 0xFFFF and 1.
+    expect(samplingRateToDivisor(0.0001)).toBe(32768);
+    expect(samplingRateToDivisor(1_000_000)).toBe(16);
   });
 
   it('rejects rates and divisors that cannot mean anything', () => {

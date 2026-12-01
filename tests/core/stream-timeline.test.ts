@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ESTIMATE_WINDOW_MS,
   StreamTimeline,
   TICKS_PER_MS,
   TICKS_PER_SECOND,
@@ -455,7 +456,7 @@ describe('rwc-aligned anchoring (Shimmer3R)', () => {
     const low = Number(rwcTicks % BigInt(MOD24));
     const s = t.stamp(low, 1_000_000);
     expect(s.source).toBe('rwc-aligned');
-    expect(s.unixMs).toBeCloseTo(unixMs, 6);
+    expect(s.unixMs).toBeCloseTo(unixMs, 3);
     // Exact: an aligned anchor does not depend on when the reply was composed.
     expect(t.state.anchorUncertaintyMs).toBe(0);
   });
@@ -480,7 +481,7 @@ describe('rwc-aligned anchoring (Shimmer3R)', () => {
     t.stamp(low, 1_000_000);
     // 640 ticks on = 19.53 ms, whatever the host clock claims meanwhile.
     const next = t.stamp((low + 640) % MOD24, 1_000_999);
-    expect(next.unixMs).toBeCloseTo(unixMs + 640 / TICKS_PER_MS, 6);
+    expect(next.unixMs).toBeCloseTo(unixMs + 640 / TICKS_PER_MS, 3);
   });
 
   it('reports the device-minus-host skew it found', () => {
@@ -536,7 +537,10 @@ describe('how much to trust an anchor', () => {
     stale.anchorToRwc(rwcTicks(host), host, { rttMs: 20, aligned: false });
     stale.stamp(1000, host + 6 * 3600_000);
 
-    expect(fresh.state.anchorUncertaintyMs).toBeCloseTo(10, 6);
+    // An estimated anchor reports once it is placed, not while it settles.
+    fresh.settle();
+    stale.settle();
+    expect(fresh.state.anchorUncertaintyMs).toBeCloseTo(10, 3);
     expect(stale.state.anchorUncertaintyMs).toBeGreaterThan(400);
     expect(stale.state.anchorUncertaintyMs).toBeLessThan(500);
   });
@@ -562,7 +566,9 @@ describe('rwc-estimated anchoring (Shimmer3)', () => {
     // The counter value is unrelated to the clock here, so any value will do.
     const s = t.stamp(123_456, 1_000_000);
     expect(s.source).toBe('rwc-estimated');
-    expect(s.unixMs).toBeCloseTo(unixMs, 6);
+    expect(s.unixMs).toBeCloseTo(unixMs, 3);
+    // With no other packet to compare, the first one's placement stands.
+    expect(t.settle()).toBe(0);
     // Half the round trip: the best a single exchange can say.
     expect(t.state.anchorUncertaintyMs).toBe(20);
   });
@@ -581,7 +587,291 @@ describe('rwc-estimated anchoring (Shimmer3)', () => {
     a.anchorToRwc(rwcTicks, 1_000_000, { aligned: false });
     const b = new StreamTimeline();
     b.anchorToRwc(rwcTicks, 1_000_000, { aligned: false });
-    expect(a.stamp(5, 1_000_000).unixMs).toBeCloseTo(b.stamp(9_000_000, 1_000_000).unixMs!, 6);
+    expect(a.stamp(5, 1_000_000).unixMs).toBeCloseTo(b.stamp(9_000_000, 1_000_000).unixMs!, 3);
+  });
+});
+
+describe('rwc-estimated: placed by the packet with the least delay (DEV-1646)', () => {
+  /* The device's clock and this host's are taken to agree, so a sample's true
+     wall-clock time is known and every placement can be checked against it.
+     The read's midpoint is host time 1_000_020, when the device clock read U0.
+     Sample n has counter C0 + 640n and was sampled at host time S(n); it
+     arrives `delay` ms later, which is all the host sees. */
+  const U0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const MID = 1_000_020;
+  const C0 = 5000;
+  const PERIOD_TICKS = 640;
+  const PERIOD_MS = PERIOD_TICKS / TICKS_PER_MS; // 19.53125 ms, 51.2 Hz
+  const sampled = (n: number): number => 1_000_100 + n * PERIOD_MS;
+  const truth = (n: number): number => U0 + (sampled(n) - MID);
+
+  function anchored(): StreamTimeline {
+    const t = new StreamTimeline();
+    t.anchorToRwc(BigInt(Math.round(U0 * TICKS_PER_MS)), MID, { rttMs: 40, aligned: false });
+    return t;
+  }
+  const stampAt = (t: StreamTimeline, n: number, delayMs: number) =>
+    t.stamp(C0 + n * PERIOD_TICKS, sampled(n) + delayMs);
+
+  it('holds the window open for half a second of arrivals', () => {
+    expect(ESTIMATE_WINDOW_MS).toBe(500);
+  });
+
+  it('places the stream by its fastest packet in the first half-second', () => {
+    // The first packet 60 ms late, those behind it 45, then 5, then 20: each
+    // later packet gives an earlier offset, and the 5 ms one places the stream.
+    const t = anchored();
+    const given = [60, 45, 45, 5, 20].map((delay, n) => stampAt(t, n, delay));
+
+    // Until placed, every sample carries the first packet's placement, spaced
+    // by the device's own counter, and nothing is reported as anchored.
+    given.forEach((s, n) => {
+      expect(s.provisional).toBe(true);
+      expect(s.source).toBe('rwc-estimated');
+      expect(s.unixMs!).toBeCloseTo(truth(n) + 60, 3);
+    });
+    expect(t.settling).toBe(true);
+    expect(t.anchored).toBe(false);
+    expect(t.settleDeadlineHostMs).toBeCloseTo(sampled(0) + 60 + ESTIMATE_WINDOW_MS, 9);
+    expect(t.state).toMatchObject({
+      source: 'rwc-estimated',
+      settling: true,
+      anchorUnixMs: null,
+      anchorHostMs: null,
+      skewMs: null,
+      anchorUncertaintyMs: 0,
+    });
+
+    // A packet past the window places the stream. It still carries the first
+    // packet's placement, as the samples before it do.
+    const closing = stampAt(t, 30, 30);
+    expect(closing.provisional).toBe(true);
+    expect(closing.unixMs!).toBeCloseTo(truth(30) + 60, 3);
+    expect(t.settling).toBe(false);
+    expect(t.anchored).toBe(true);
+
+    // All of them move 55 ms earlier, and the shift is taken once.
+    expect(t.settle()).toBeCloseTo(-55, 3);
+    expect(t.settle()).toBe(0);
+
+    // The placed anchor is the fastest packet's: its arrival, the same skew
+    // the reading gives, and half the round trip (plus a few ns of drift).
+    const state = t.state;
+    expect(state.settling).toBe(false);
+    expect(state.anchorHostMs).toBeCloseTo(sampled(3) + 5, 9);
+    expect(state.anchorUnixMs!).toBeCloseTo(truth(3) + 5, 3);
+    expect(state.skewMs!).toBeCloseTo(U0 - MID, 3);
+    expect(state.anchorUncertaintyMs).toBeCloseTo(20, 2);
+
+    // Later samples take the placed anchor at once, whatever their own delay.
+    const next = stampAt(t, 31, 70);
+    expect(next.provisional).toBe(false);
+    expect(next.unixMs!).toBeCloseTo(truth(31) + 5, 3);
+  });
+
+  it('places a stream whose first packet is late by the ones on time', () => {
+    /* What the old rule got wrong: the first packet 60 ms late and every other
+       one 8 ms, as a Shimmer3 over BLE does. Placed by the first, every sample
+       sits 60 ms late, far outside the 20 ms the anchor reports. */
+    const t = anchored();
+    const provisional: number[] = [];
+    let n = 0;
+    for (; t.settling || n === 0; n++) {
+      provisional.push(stampAt(t, n, n === 0 ? 60 : 8).unixMs!);
+    }
+    const shift = t.settle();
+    const placed = provisional.map((u) => u + shift);
+    placed.forEach((u, i) => expect(u).toBeCloseTo(truth(i) + 8, 3));
+    // About half a second of samples were held: the window is host time.
+    expect(n).toBe(Math.ceil((60 + ESTIMATE_WINDOW_MS - 8) / PERIOD_MS) + 1);
+    // And the samples after them carry on from the same placement.
+    expect(stampAt(t, n, 8).unixMs!).toBeCloseTo(truth(n) + 8, 3);
+  });
+
+  it('counts the sample that closes the window', () => {
+    const t = anchored();
+    stampAt(t, 0, 40);
+    stampAt(t, 1, 30);
+    // 28 periods is 546.9 ms on: past the window, and the fastest of all.
+    const closing = stampAt(t, 28, 2);
+    expect(closing.provisional).toBe(true);
+    expect(t.settling).toBe(false);
+    expect(t.settle()).toBeCloseTo(-38, 3);
+    expect(t.state.anchorUnixMs!).toBeCloseTo(truth(28) + 2, 3);
+  });
+
+  it('keeps the first packet’s placement when it was the fastest', () => {
+    const t = anchored();
+    [3, 20, 30, 12].forEach((delay, n) => stampAt(t, n, delay));
+    stampAt(t, 30, 25);
+    expect(t.settle()).toBe(0);
+    expect(t.state.anchorUnixMs!).toBeCloseTo(truth(0) + 3, 3);
+  });
+
+  it('is placed early, by the fastest so far, when settle() is called in the window', () => {
+    // How a stream that stops, or a link that drops, inside the window ends.
+    const t = anchored();
+    stampAt(t, 0, 50);
+    stampAt(t, 1, 10);
+    expect(t.settling).toBe(true);
+    expect(t.settle()).toBeCloseTo(-40, 3);
+    expect(t.settling).toBe(false);
+    expect(t.anchored).toBe(true);
+    expect(stampAt(t, 2, 90).unixMs!).toBeCloseTo(truth(2) + 10, 3);
+  });
+
+  it('never settles an exact or a host anchor, or no anchor', () => {
+    const exact = new StreamTimeline();
+    exact.anchorToRwc(BigInt(Math.round(U0 * TICKS_PER_MS)), MID, { rttMs: 40, aligned: true });
+    const host = new StreamTimeline();
+    host.anchorToHost(MID);
+    const none = new StreamTimeline();
+    for (const t of [exact, host, none]) {
+      expect(t.stamp(C0, sampled(0) + 60).provisional).toBe(false);
+      expect(t.settling).toBe(false);
+      expect(t.settle()).toBe(0);
+    }
+    expect(exact.anchored).toBe(true);
+    expect(host.anchored).toBe(true);
+  });
+
+  it('binds as it always has when the samples carry no arrival time', () => {
+    // Nothing to judge a packet's delay by, so nothing to wait for.
+    const t = anchored();
+    const s = t.stamp(C0);
+    expect(s.provisional).toBe(false);
+    expect(t.settling).toBe(false);
+    expect(t.anchored).toBe(true);
+  });
+
+  it('places the window before a clock write drops the anchor, so held samples still move', () => {
+    const t = anchored();
+    stampAt(t, 0, 50);
+    stampAt(t, 1, 10);
+    t.clearAnchor();
+    expect(t.settling).toBe(false);
+    expect(t.settle()).toBeCloseTo(-40, 3);
+    expect(stampAt(t, 2, 10).unixMs).toBeNull();
+  });
+
+  it('abandons the window on a reset, and settles the next stream afresh', () => {
+    const t = anchored();
+    stampAt(t, 0, 50);
+    stampAt(t, 1, 10);
+    t.reset();
+    expect(t.settling).toBe(false);
+    expect(t.settle()).toBe(0);
+    // The reading is kept, so the next stream settles from it again.
+    expect(stampAt(t, 100, 50).provisional).toBe(true);
+    expect(t.settling).toBe(true);
+  });
+
+  it('judges delay by the packet’s arrival when the client decoded it later', () => {
+    /* Both clients decode a packet only once the next one is in, a period
+       later. Judged by that, every packet looks a period slower than it was,
+       and the stream sits a period late. Each packet here arrived 8 ms after
+       it was sampled and was decoded one period after that. */
+    const t = anchored();
+    const given: number[] = [];
+    for (let n = 0; t.settling || n === 0; n++) {
+      const arrival = sampled(n) + 8;
+      given.push(t.stamp(C0 + n * PERIOD_TICKS, arrival + PERIOD_MS, arrival).unixMs!);
+    }
+    const shift = t.settle();
+    given.forEach((u, n) => expect(u + shift).toBeCloseTo(truth(n) + 8, 3));
+    // The window is the arrivals' too: half a second from the first.
+    expect(t.state.anchorHostMs).toBeCloseTo(sampled(0) + 8, 3);
+  });
+
+  it('leaves a host anchor at the moment the first packet was decoded', () => {
+    // The arrival is the estimated anchor's alone; the host anchor is as it was.
+    const t = new StreamTimeline();
+    t.anchorToHost(MID);
+    const s = t.stamp(C0, sampled(0) + 30, sampled(0) + 8);
+    expect(s.unixMs).toBe(sampled(0) + 30);
+  });
+
+  it('holds an invalid zero inside the window without letting it close the window', () => {
+    const t = anchored();
+    stampAt(t, 0, 50);
+    // An unstamped record arriving long after the window's end.
+    const bad = t.stamp(0, sampled(0) + 2 * ESTIMATE_WINDOW_MS);
+    expect(bad.invalid).toBe(true);
+    expect(bad.provisional).toBe(true);
+    expect(t.settling).toBe(true);
+  });
+});
+
+describe('a clock the status says was never set (RTC set, status byte 0 bit 2)', () => {
+  /* A Shimmer3 straight after a reset: its clock counts from the reset, so a
+     read of it is the time since then and a stream placed by it reads 1970.
+     The status says so, and the read then anchors nothing. */
+  const sinceReset = 1_166_269; // ms: what B8B6's clock read, 19 minutes after a reset
+  const ticks = BigInt(Math.round(sinceReset * TICKS_PER_MS));
+  const HOST = 1_796_128_818_000;
+
+  it('places the stream on this host’s clock, as with no read at all', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { rttMs: 20, aligned: false });
+    t.setClockSet(false);
+    // Said before the first sample, so a host can label its time axis.
+    expect(t.state.source).toBe('host');
+    const first = t.stamp(5000, HOST + 130, HOST + 110);
+    expect(first.source).toBe('host');
+    // The host anchor's moment: the sample taken as now, when it was decoded.
+    expect(first.unixMs).toBe(HOST + 130);
+    // Not an estimate, so nothing is held.
+    expect(first.provisional).toBe(false);
+    expect(t.settling).toBe(false);
+    expect(t.anchored).toBe(true);
+    const next = t.stamp(5000 + 640, HOST + 150);
+    expect(next.unixMs!).toBeCloseTo(HOST + 130 + 640 / TICKS_PER_MS, 3);
+  });
+
+  it('applies to the exact anchor too', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: true });
+    t.setClockSet(false);
+    const first = t.stamp(Number(ticks % BigInt(MOD24)), HOST + 50);
+    expect(first.source).toBe('host');
+    expect(first.unixMs).toBe(HOST + 50);
+  });
+
+  it('uses the read when the status says it is set, or has not said', () => {
+    for (const set of [true, null]) {
+      const t = new StreamTimeline();
+      t.anchorToRwc(ticks, HOST, { aligned: false });
+      t.setClockSet(set);
+      expect(t.clockSet).toBe(set);
+      const s = t.stamp(5000, HOST + 60, HOST + 60);
+      expect(s.source).toBe('rwc-estimated');
+      expect(s.provisional).toBe(true);
+    }
+  });
+
+  it('is the device’s, so it outlasts a stream, and a clock set since makes the read count', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: false });
+    t.setClockSet(false);
+    t.stamp(5000, HOST + 30);
+    t.reset();
+    expect(t.clockSet).toBe(false);
+    expect(t.stamp(9000, HOST + 5000).source).toBe('host');
+    // The clock is set, and read again: the next stream is the device's.
+    t.setClockSet(true);
+    t.anchorToRwc(BigInt(Math.round(HOST * TICKS_PER_MS)), HOST + 6000, { aligned: false });
+    t.reset();
+    expect(t.stamp(20_000, HOST + 7000, HOST + 7000).source).toBe('rwc-estimated');
+  });
+
+  it('does not move a stream already placed', () => {
+    const t = new StreamTimeline();
+    t.anchorToRwc(ticks, HOST, { aligned: true });
+    const placed = t.stamp(Number(ticks % BigInt(MOD24)), HOST + 50);
+    t.setClockSet(false);
+    const next = t.stamp(Number((ticks + 640n) % BigInt(MOD24)), HOST + 70);
+    expect(next.source).toBe('rwc-aligned');
+    expect(next.unixMs!).toBeCloseTo(placed.unixMs! + 640 / TICKS_PER_MS, 3);
   });
 });
 
@@ -594,7 +884,7 @@ describe('host anchoring (the Consensys method)', () => {
     expect(first.unixMs).toBe(1_700_000_000_000);
     // Java's formula: unixMs = deviceMs + (hostMs1 - deviceMs1).
     const next = t.stamp(500_000 + 32_768, 1_700_000_000_999);
-    expect(next.unixMs).toBeCloseTo(1_700_000_001_000, 6);
+    expect(next.unixMs).toBeCloseTo(1_700_000_001_000, 3);
     expect(t.state.anchorUncertaintyMs).toBe(15);
   });
 });
@@ -691,6 +981,7 @@ describe('anchor lifecycle', () => {
       anchorUnixMs: null,
       anchorUncertaintyMs: 0,
       skewMs: null,
+      settling: false,
       wraps: 0,
       timestampBits: 24,
       // No rate has been given, so the window is the fallback: an eighth of

@@ -205,6 +205,15 @@ Three rules worth knowing before reading the numbers:
   hands back a dump for inspection; `applyCalibDump(dump)` is what makes the
   stream use it. Which numbers are in force, per group and per range, is what
   `calibrationInfo` reports.
+- **A Shimmer3 may still hold the pre-2025 default LN accel calibration.**
+  Firmware before February 2025 wrote offset 2253 and sensitivity 92 as its
+  own record, and that reads about 17 % high, because every Shimmer3 runs the
+  KXTC9-2050 at 3.0 V. The SDK keeps using the record, so a host's output does
+  not change under a user on an update. Instead it says so once per connection
+  through `onStatus`, and marks the group `staleDefault` in `calibrationInfo`.
+  The SD decoder does the same per session, in `header.warnings` and
+  `header.calibration`. `isStaleKxtc9DefaultCalibration` is the rule, for a
+  host that reads a record itself. Recalibrating in Consensys clears it.
 - **The gyro offset can move while you stream.** With derived-sensor bit 29
   (`GYRO_ON_THE_FLY_CAL`) set, the SDK runs the Java driver's on-the-fly
   offset calibration, as Consensys does. Whenever the last round(fs) samples
@@ -220,6 +229,21 @@ Three rules worth knowing before reading the numbers:
 Shimmer3R — its packet timestamp is the low 24 bits of the same counter
 `GET_RWC` returns), `rwc-estimated` (Shimmer3, from the request round trip, with
 the uncertainty stated), or `host` (no device clock; the Consensys method).
+
+A Shimmer3's `rwc-estimated` stream is placed by the packet that arrived soonest
+after it was sampled, among the first half-second of arrivals
+(`ESTIMATE_WINDOW_MS`), not by the first packet, which is the slowest. So the
+first half-second of such a stream is held and given to `onStreamFrame`
+together, about half a second late, its `Timestamp_Unix` moved to that
+placement; `timelineState.settling` is true meanwhile. The stated uncertainty
+is half the round trip; the fastest packet's own delay adds to it, always late.
+No other stream is held.
+
+A clock that was never set places nothing. When the device's status says so
+("RTC set", status byte 0 bit 2), a clock read is passed over and the stream is
+placed on the host's clock (`host`), as it is with no read at all.
+`getRtcTime` reads the status once per link to find out, and every status the
+device reports after that keeps it current.
 
 The same unwrap also has to tell a pair of packets delivered out of order from
 a genuine roll-over, and the two look identical in the counter alone — a step
@@ -436,8 +460,12 @@ model and is a later phase).
 
 - **Init/timing.** The 500 ms per-request response timeout (Java
   `SERIAL_PORT_TIMEOUT`) and the 2× MAC-read retry are ported as-is; real dock
-  latency may warrant tuning. Whether the FTDI port needs DTR/RTS asserted or a
-  settle delay after open is transport-level and not yet exercised.
+  latency may warrant tuning. `WebSerialTransport` opens an FTDI dock or base
+  port as Consensys does, RTS on and DTR off, and other ports with both on
+  (`consensysSerialControlLines`, DEV-1636). Those lines were checked on a
+  single dock and a Base6 with pyserial (1 Dec 2026): neither line resets a
+  docked sensor. They, and whether a settle delay after open is needed, are not
+  yet checked on a dock through Web Serial.
 - **VER payload width.** The parser accepts both the 7-byte (1-byte HW version)
   and 8-byte (2-byte HW version) layouts; which a given docked firmware returns
   needs confirming on hardware.
