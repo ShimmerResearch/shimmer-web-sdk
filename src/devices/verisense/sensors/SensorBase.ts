@@ -30,8 +30,9 @@ export abstract class SensorBase {
 
   /**
    * Per-device calibration read from the sensor, or null when none is available
-   * (decoders then fall back to nominal full-scale/datasheet scaling). Set via
-   * {@link applyCalibration}; subclasses read it in their calibrate routines.
+   * (decoders then fall back to the firmware's built-in default calibration).
+   * Set via {@link applyCalibration}; subclasses read it in their calibrate
+   * routines.
    */
   protected calibration: CalibrationSet | null = null;
 
@@ -39,6 +40,14 @@ export abstract class SensorBase {
   applyCalibration(set: CalibrationSet | null): void {
     this.calibration = set;
   }
+
+  /**
+   * Called with the sensor's name each time a sample is calibrated with the
+   * built-in default calibration, because {@link calibration} has no block for
+   * the sensor's range (DEV-1633). VerisenseClient raises
+   * `VERISENSE_DEFAULT_CALIBRATION_WARNING` from it once per connection.
+   */
+  onDefaultCalibration: ((sensor: string) => void) | null = null;
 
   /** Reset all timestamp state (call on (re)connect or when streaming restarts). */
   resetTimestamps(): void {

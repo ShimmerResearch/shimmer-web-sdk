@@ -229,7 +229,8 @@ describe('id-4 decode: the rest of the rule', () => {
     s.applyOperationalConfig(opWith(BOTH, GREEN));
     s.setChannels({ GREEN: true });
     expect(s.bothPhotodiodes).toBe(false);
-    const out = s.parsePayload(Uint8Array.from(u24(5)));
+    // A first-generation sample comes most significant byte first (DEV-1633), unlike the hub's.
+    const out = s.parsePayload(Uint8Array.from([0, 0, 5]));
     expect(out).toHaveLength(1);
     expect(out[0].GREEN?.raw).toBe(5);
     expect(out[0].secondPdCounts).toBeUndefined();

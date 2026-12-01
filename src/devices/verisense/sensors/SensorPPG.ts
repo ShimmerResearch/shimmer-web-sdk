@@ -57,21 +57,67 @@ export interface PPGSample {
   secondPdCounts?: VerisenseHubPpgLedCounts;
 }
 
-type PPGChannel = 'RED' | 'IR' | 'GREEN' | 'BLUE';
+export type PPGChannel = 'RED' | 'IR' | 'GREEN' | 'BLUE';
 
 /** The constructor's rate, kept by a 1st-gen decoder with no config applied. */
 const DEFAULT_SAMPLING_RATE_HZ = 50;
 
 /**
+ * The 1st-generation PPG channels, in the order a block carries them (only the
+ * enabled ones): the firmware's `setupEnabledLedChannels`, the Java driver's
+ * `SensorMAX86916`, shimmer-host-core.
+ */
+export const VERISENSE_PPG_CHANNELS: readonly PPGChannel[] = Object.freeze([
+  'RED',
+  'IR',
+  'GREEN',
+  'BLUE',
+]);
+
+/**
+ * Each 1st-generation PPG channel's enable bit in GEN_CFG_1 (operational-config
+ * byte 2). The hub PPG uses the same byte for green, IR and red, and has no
+ * blue (`VERISENSE_HUB_PPG_CHANNEL_BITS`).
+ */
+export const VERISENSE_PPG_CHANNEL_BITS: Readonly<Record<PPGChannel, number>> = Object.freeze({
+  RED: 0x20,
+  IR: 0x10,
+  GREEN: 0x40,
+  BLUE: 0x04,
+});
+
+/**
+ * The bytes of LED currents a 1st-generation PPG stream frame carries after
+ * its samples, before the CRC: the MAX86xxx's four `s32 led_current[4]`
+ * settings, little-endian (verisense-firmware `recordBuffers.c`,
+ * `streamSensorData`). Logged blocks and 2nd-generation (hub) frames have none.
+ */
+export const VERISENSE_PPG_STREAM_LED_CURRENT_BYTES = 16;
+
+/**
  * Decoder for the PPG sensor (Verisense sensor id = 4).
  *
- * Calibration constants mirror C# `SensorPPG.cs`.
+ * 1st generation (MAX86916, or MAX86150 on early boards: SR63, SR64,
+ * SR68-7/8): each element is 3 bytes, most significant first, of which the low
+ * 19 bits are the count, and the calibrated value is in nA. As the firmware's
+ * own FIFO parse (`hal_max86xxx.c`), the Java driver (`SensorMAX86916`,
+ * `SensorMAX86XXX`) and shimmer-host-core read it.
  */
 export class SensorPPG extends SensorBase {
+  /**
+   * The 1st-generation channels a block carries. Set from GEN_CFG_1 by
+   * {@link applyOperationalConfig}; {@link setChannels} overrides them.
+   */
   red = false;
   ir = false;
   green = false;
   blue = false;
+
+  /** 1st-generation PPG blocks refused since the decoder was created. */
+  blockErrors = 0;
+
+  /** Why the last 1st-generation PPG block was refused, or null if none has been. */
+  lastBlockError: string | null = null;
 
   /**
    * 2nd-gen hub mode: PPG arrives via the MAX32674 hub as MAX86176 LED counts
@@ -185,6 +231,11 @@ export class SensorPPG extends SensorBase {
     if (i >= 0 && i <= 3) this.adcResolutionIndex = i;
   }
 
+  /**
+   * A 1st-generation count in nA at the ADC range in force:
+   * `count / 2^(7−range) · LSB[range] / 1000`, LSB 7.8125 pA at range 0,
+   * doubling per range (the Java driver's `SensorMAX86XXX`).
+   */
   calibrateValue(uncalValue: number): number {
     const idx = this.adcResolutionIndex;
     return ((uncalValue / this.adcBitShift[idx]) * this.adcLsb[idx]) / 1000.0;
@@ -193,6 +244,15 @@ export class SensorPPG extends SensorBase {
   private hubBlockError(message: string): void {
     this.hubBlockErrors += 1;
     this.lastHubBlockError = message;
+  }
+
+  /**
+   * Count a 1st-generation PPG block as refused, with the reason. Also used by
+   * VerisenseClient for a stream frame too short for its LED currents.
+   */
+  refuseBlock(message: string): void {
+    this.blockErrors += 1;
+    this.lastBlockError = message;
   }
 
   /**
@@ -297,6 +357,26 @@ export class SensorPPG extends SensorBase {
       return this.parseHubPayload(sensorPayloadBytes);
     }
 
+    return this.parseFirstGenPayload(sensorPayloadBytes);
+  }
+
+  /**
+   * 1st-generation PPG block: N samples of the enabled channels, in
+   * {@link VERISENSE_PPG_CHANNELS} order, 3 bytes each, most significant byte
+   * first, the count in the low 19 bits (the firmware stores the MAX86xxx FIFO
+   * burst as read, `recordBuffers.c`; its own parse, `hal_max86xxx.c`, the Java
+   * driver and shimmer-host-core read it so). The firmware fills 17 samples a
+   * block. The block holds no LED currents: a stream frame's are removed
+   * before it gets here (VerisenseClient).
+   *
+   * A block with data but no channel enabled, or whose length is not a whole
+   * number of samples, is refused and counted in {@link blockErrors}.
+   *
+   * Before SDK 0.5.36 the bytes were read least significant first, the LED
+   * currents were decoded as samples, and the channels were never set from
+   * the configuration, so a device gave no samples at all (DEV-1633).
+   */
+  private parseFirstGenPayload(bytes: Uint8Array): PPGSample[] {
     const enabled: PPGChannel[] = [];
     if (this.red) enabled.push('RED');
     if (this.ir) enabled.push('IR');
@@ -304,48 +384,69 @@ export class SensorPPG extends SensorBase {
     if (this.blue) enabled.push('BLUE');
 
     const bytesPerSample = enabled.length * 3;
-    if (bytesPerSample === 0) return [];
+    if (bytesPerSample === 0) {
+      if (bytes.length) {
+        this.refuseBlock(
+          `PPG block of ${bytes.length} bytes with no PPG channel (red, IR, green, blue) enabled`,
+        );
+      }
+      return [];
+    }
+    if (bytes.length % bytesPerSample !== 0) {
+      this.refuseBlock(
+        `PPG block of ${bytes.length} bytes is not a whole number of ${enabled.join('+')} ` +
+          `samples (${bytesPerSample} bytes each)`,
+      );
+      return [];
+    }
 
-    const n = Math.floor(sensorPayloadBytes.length / bytesPerSample);
+    const n = bytes.length / bytesPerSample;
     const out: PPGSample[] = [];
-
     for (let i = 0; i < n; i++) {
       const base = i * bytesPerSample;
-      let off = 0;
       const sample: PPGSample = {};
-
-      for (const ch of enabled) {
-        const b0 = sensorPayloadBytes[base + off + 0];
-        const b1 = sensorPayloadBytes[base + off + 1];
-        const b2 = sensorPayloadBytes[base + off + 2];
-        off += 3;
-
-        let uncal = (b0 | (b1 << 8) | (b2 << 16)) >>> 0;
-        uncal &= 0x7ffff;
-
+      enabled.forEach((ch, k) => {
+        const at = base + 3 * k;
+        const uncal = ((bytes[at] & 0x07) << 16) | (bytes[at + 1] << 8) | bytes[at + 2];
         sample[ch] = {
           raw: uncal,
           cal: this.calibrateValue(uncal),
-          units: { raw: 'counts', cal: 'scaled' },
+          units: { raw: 'counts', cal: 'nA' },
         };
-      }
-
+      });
       out.push(sample);
     }
-
     return out;
   }
 
+  /**
+   * Take the rates, and the 1st-generation channels and ADC range, from an
+   * operational config.
+   *
+   * 1st generation: the channels are GEN_CFG_1's PPG enables
+   * ({@link VERISENSE_PPG_CHANNEL_BITS}) and the ADC range is PPG_MODE_CONFIG2
+   * bits 6:5 (operational-config byte 60), as the Java driver reads them. Until
+   * SDK 0.5.36 both were left to {@link setChannels} and
+   * {@link setAdcResolutionIndex}, which nothing called (DEV-1633).
+   *
+   * In hub mode the enables decide which channels a block carries from firmware
+   * 2.2.0, so the config is kept for that. The sample rate drives per-sample
+   * timestamp spacing: without it samplingRateHz stays at the 50 Hz default and
+   * any other configured rate makes consecutive blocks overlap on the time axis
+   * (the same "zigzag" fixed for GSR/IMU).
+   */
   override applyOperationalConfig(op: Uint8Array): void {
-    // 1st-gen PPG *channel* flags are still left to setChannels(). In hub mode
-    // the enables (GEN_CFG_1) decide which channels a block carries from
-    // firmware 2.2.0, so the config is kept for that. The sample rate drives
-    // per-sample timestamp spacing: without it samplingRateHz stays at the
-    // 50 Hz default and any other configured rate makes consecutive blocks
-    // overlap on the time axis (the same "zigzag" fixed for GSR/IMU).
     const norm = normalizeOperationalConfig(op);
     if (!norm) return;
     this.opConfig = new Uint8Array(norm);
+
+    const genCfg1 = norm[OP_IDX.GEN_CFG_1] ?? 0;
+    this.red = (genCfg1 & VERISENSE_PPG_CHANNEL_BITS.RED) !== 0;
+    this.ir = (genCfg1 & VERISENSE_PPG_CHANNEL_BITS.IR) !== 0;
+    this.green = (genCfg1 & VERISENSE_PPG_CHANNEL_BITS.GREEN) !== 0;
+    this.blue = (genCfg1 & VERISENSE_PPG_CHANNEL_BITS.BLUE) !== 0;
+    this.adcResolutionIndex = ((norm[OP_IDX.PPG_MODE_CONFIG2] ?? 0) >> 5) & 0x03;
+
     this.updateSamplingRate();
   }
 

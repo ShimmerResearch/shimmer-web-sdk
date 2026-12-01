@@ -1408,6 +1408,8 @@ export {
   getVerisenseCalibrationSensors,
   buildDefaultVerisenseCalibrationSet,
   getVerisenseCalibrationSensorAvailability,
+  defaultVerisenseImuCalibration,
+  VERISENSE_DEFAULT_CALIBRATION_WARNING,
 } from './devices/verisense/calibrationDefaults.js';
 export type {
   VerisenseCalibrationRange,
@@ -1460,8 +1462,17 @@ export { SensorLSM6DS3 } from './devices/verisense/sensors/SensorLSM6DS3.js';
 export type { LSM6DS3Sample } from './devices/verisense/sensors/SensorLSM6DS3.js';
 export { SensorLSM6DSV } from './devices/verisense/sensors/SensorLSM6DSV.js';
 export type { LSM6DSVSample } from './devices/verisense/sensors/SensorLSM6DSV.js';
-export { SensorPPG } from './devices/verisense/sensors/SensorPPG.js';
-export type { PPGSample, PPGChannelSample } from './devices/verisense/sensors/SensorPPG.js';
+export {
+  SensorPPG,
+  VERISENSE_PPG_CHANNELS,
+  VERISENSE_PPG_CHANNEL_BITS,
+  VERISENSE_PPG_STREAM_LED_CURRENT_BYTES,
+} from './devices/verisense/sensors/SensorPPG.js';
+export type {
+  PPGSample,
+  PPGChannelSample,
+  PPGChannel,
+} from './devices/verisense/sensors/SensorPPG.js';
 export {
   VERISENSE_HUB_PPG_CHANNELS,
   VERISENSE_HUB_PPG_CHANNEL_BITS,
