@@ -18,6 +18,8 @@ import {
 import {
   SHIMMER3_ADXL371_ACCEL_RATE_OPTIONS,
   SHIMMER3_BMP180_PRESSURE_RESOLUTION_OPTIONS,
+  SHIMMER3_BMP280_PRESSURE_RESOLUTION_OPTIONS,
+  SHIMMER3_BMP390_PRESSURE_OVERSAMPLING_OPTIONS,
   SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS,
   SHIMMER3_BT_BAUD_RATE_OPTIONS,
   SHIMMER3_GSR_RANGE_RESISTANCE_OPTIONS,
@@ -341,8 +343,39 @@ describe('inferShimmer3Generation', () => {
   });
 
   it('the SRx-x-171 sentinel always means new IMU', () => {
+    // 171 is the SPECIAL revision (`isSupportedNewImuSensors`), not the
+    // revision; until 0.5.34 the revision stood in for it (DEV-1637).
     expect(NEW_IMU_EXP_REV.ANY_EXP_BRD_WITH_SPECIAL_REV).toBe(171);
-    expect(inferShimmer3Generation(s3, { boardId: 14, boardRev: 171 })).toBe('shimmer3-new-imu');
+    expect(inferShimmer3Generation(s3, { boardId: 14, boardRev: 2, specialRev: 171 })).toBe(
+      'shimmer3-new-imu',
+    );
+    expect(inferShimmer3Generation(s3, { boardId: 14, boardRev: 171 })).toBe('shimmer3-old-imu');
+  });
+
+  // DEV-1637: the Java driver's own list (ShimmerObject.isSupportedNewImuSensors),
+  // which shimmer3/imu.ts and the SD decoder already applied, and
+  // shimmer-host-core (`is_new_imu_per_sr_number`). Until 0.5.34 any board but
+  // SR31 counted as new from revision 3.
+  it('follows the Java driver’s list of new-IMU boards, and no other', () => {
+    for (const boardId of [36, 38]) {
+      expect(inferShimmer3Generation(s3, { boardId, boardRev: 3 }), `SR${boardId}`).toBe(
+        'shimmer3-new-imu',
+      );
+    }
+    for (const boardId of [8, 14, 37, 44, 59]) {
+      expect(inferShimmer3Generation(s3, { boardId, boardRev: 5 }), `SR${boardId}`).toBe(
+        'shimmer3-old-imu',
+      );
+    }
+  });
+
+  it('a blank id page is old IMU, as for the Java driver', () => {
+    for (const b of [0x00, 0xff]) {
+      expect(inferShimmer3Generation(s3, { boardId: b, boardRev: b, specialRev: b })).toBe(
+        'shimmer3-old-imu',
+      );
+    }
+    expect(inferShimmer3Generation(s3, null)).toBe('shimmer3-old-imu');
   });
 
   it('an unknown hardware id falls back to shimmer3-old-imu', () => {
@@ -575,4 +608,41 @@ describe('every schema field writes ONLY into its own declared bytes', () => {
       }
     });
   }
+});
+
+// DEV-1637: the pressure-resolution labels are the part's, as the Java
+// driver's sensor classes list them and shimmer-host-core offers them
+// (settings.rs, by `pressure_sensor()`).
+describe('pressure-resolution labels by the part fitted', () => {
+  const options = (gen: Parameters<typeof infoMemFieldsFor>[0], part?: string) =>
+    infoMemFieldsFor(gen, undefined, {
+      pressureSensor: part as 'bmp180' | 'bmp280' | 'bmp390' | 'bmp581' | undefined,
+    }).find((f) => f.configKey === 'imu.pressureOversampling')!.options;
+
+  it('a Shimmer3 takes its IMU generation’s part when none is given', () => {
+    expect(options('shimmer3-old-imu')).toBe(SHIMMER3_BMP180_PRESSURE_RESOLUTION_OPTIONS);
+    expect(options('shimmer3-new-imu')).toBe(SHIMMER3_BMP280_PRESSURE_RESOLUTION_OPTIONS);
+    expect(options('shimmer3-new-imu')![3]).toEqual([3, 'Ultra High']);
+  });
+
+  it('a Shimmer3R takes the part it reports, the BMP581 list when unknown', () => {
+    expect(options('shimmer3r', 'bmp390')).toBe(SHIMMER3_BMP390_PRESSURE_OVERSAMPLING_OPTIONS);
+    expect(options('shimmer3r', 'bmp581')).toBe(SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS);
+    expect(options('shimmer3r')).toBe(SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS);
+  });
+
+  it('a part given for the wrong platform is ignored', () => {
+    expect(options('shimmer3r', 'bmp180')).toBe(SHIMMER3_BMP581_PRESSURE_OVERSAMPLING_OPTIONS);
+    expect(options('shimmer3-old-imu', 'bmp581')).toBe(SHIMMER3_BMP180_PRESSURE_RESOLUTION_OPTIONS);
+    expect(options('shimmer3-old-imu', 'bmp280')).toBe(SHIMMER3_BMP280_PRESSURE_RESOLUTION_OPTIONS);
+  });
+
+  it('leaves every other field as the schema has it', () => {
+    const plain = infoMemFieldsFor('shimmer3r');
+    const given = infoMemFieldsFor('shimmer3r', undefined, { pressureSensor: 'bmp390' });
+    expect(given.map((f) => f.key)).toEqual(plain.map((f) => f.key));
+    given.forEach((f, i) => {
+      if (f.configKey !== 'imu.pressureOversampling') expect(f, f.key).toBe(plain[i]);
+    });
+  });
 });

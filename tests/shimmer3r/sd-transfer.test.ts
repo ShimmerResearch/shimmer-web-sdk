@@ -170,12 +170,35 @@ describe('sdTransfer codecs', () => {
     expect(page.entries).toHaveLength(2);
     expect(page.entries[0]).toMatchObject({ name: 'Trial_123', isDir: true });
     expect(page.entries[1]).toMatchObject({ name: '000', isDir: false, size: 4096 });
-    expect(page.entries[1].mtime?.getFullYear()).toBe(2026);
+    expect(page.entries[1].mtime?.getTime()).toBe(Date.UTC(2026, 7, 18, 13, 37, 0));
   });
 
   it('fatDateTimeToDate returns null for unset timestamps', () => {
     expect(fatDateTimeToDate(0, 0)).toBeNull();
-    expect(fatDateTimeToDate((44 << 9) | (1 << 5) | 1, 0)?.getFullYear()).toBe(2024);
+    expect(fatDateTimeToDate((44 << 9) | (1 << 5) | 1, 0)?.getUTCFullYear()).toBe(2024);
+  });
+
+  // DEV-1630. The firmware stamps a file from its RTC, whose calendar it works
+  // out from the Unix ticks the host set, with no time zone (log-and-stream-
+  // common ShimSd_setFileTimestamp, ShimRtc_ticks2Rtc): the fields are UTC,
+  // whatever zone the host is in. The vector is shimmer-host-core's
+  // (a_fat_date_is_read_as_utc).
+  it('fatDateTimeToDate reads the FAT fields as UTC, as the firmware writes them', () => {
+    // 2026-10-02 08:00:30: year 46 from 1980, month 10, day 2; 8 h 0 min 15 two-second units
+    const fdate = (46 << 9) | (10 << 5) | 2;
+    const ftime = (8 << 11) | 15;
+    // In a zone far from UTC, so reading the fields as local time cannot pass
+    const tz = process.env.TZ;
+    process.env.TZ = 'Pacific/Auckland';
+    try {
+      expect(new Date(Date.UTC(2026, 9, 2)).getTimezoneOffset()).not.toBe(0);
+      expect(fatDateTimeToDate(fdate, ftime)?.getTime()).toBe(1_790_928_030_000);
+      expect(fatDateTimeToDate(fdate, ftime)?.toISOString()).toBe('2026-10-02T08:00:30.000Z');
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+    expect(fatDateTimeToDate((46 << 9) | (13 << 5) | 2, 0)).toBeNull(); // month 13
   });
 });
 

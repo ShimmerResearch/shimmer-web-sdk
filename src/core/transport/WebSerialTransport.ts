@@ -9,6 +9,7 @@ import {
   transportAdvice,
   type TransportNeed,
 } from '../platformSupport.js';
+import { consensysSerialControlLines, type SerialControlLines } from './serialControlLines.js';
 
 /** Constructor options for {@link WebSerialTransport}. */
 export interface WebSerialTransportOptions {
@@ -59,17 +60,18 @@ export interface WebSerialTransportOptions {
    */
   openTimeoutMs?: number;
   /**
-   * DTR (data-terminal-ready) line state asserted right after the port opens.
-   * Defaults to TRUE together with {@link requestToSend}: the Shimmer
-   * single-slot dock wires the docked sensor's reset to the COM-port control
-   * lines and holds the sensor in RESET until both DTR and RTS are asserted,
-   * and asserted lines are also the safe norm for USB-CDC devices (hardware
-   * that ignores them behaves the same either way). Set false only for
-   * hardware that needs the line deasserted.
+   * DTR (data-terminal-ready) line state set right after the port opens. By
+   * default it is what Consensys opens the port with, from the port's USB
+   * vendor (`consensysSerialControlLines`, DEV-1636): off on an FTDI port (a
+   * Shimmer3's single dock, a Base6 or Base15), on otherwise (a Shimmer3R's
+   * USB-C port, a Classic-Bluetooth port). Until 0.5.35 it defaulted to on for
+   * every port, on the belief that the single dock holds the sensor in reset
+   * without it; a bench check on a single dock and a Base6 found neither line
+   * resets a docked sensor (1 Dec 2026, DEV-1636).
    */
   dataTerminalReady?: boolean;
-  /** RTS (request-to-send) line state asserted right after the port opens.
-   * Defaults to TRUE — see {@link dataTerminalReady}. */
+  /** RTS (request-to-send) line state set right after the port opens.
+   * Defaults to on, as Consensys opens every port. */
   requestToSend?: boolean;
   /** Enable verbose console logging. */
   debug?: boolean;
@@ -115,7 +117,8 @@ export class WebSerialTransport implements ShimmerTransport {
   private readonly _filters: readonly SerialPortFilter[] | null;
   private readonly _allowedBluetoothServiceClassIds: readonly BluetoothServiceClassId[] | null;
   private readonly _openTimeoutMs: number;
-  private readonly _signals: { dataTerminalReady: boolean; requestToSend: boolean };
+  /** The lines the caller asked for; the rest follow the port at connect. */
+  private readonly _signals: Partial<SerialControlLines>;
 
   private _port: SerialPort | null;
   private _abort: AbortController | null = null;
@@ -132,8 +135,10 @@ export class WebSerialTransport implements ShimmerTransport {
     this._openTimeoutMs = opts.openTimeoutMs ?? 15_000;
     this.kind = opts.kind ?? 'serial';
     this._signals = {
-      dataTerminalReady: opts.dataTerminalReady ?? true,
-      requestToSend: opts.requestToSend ?? true,
+      ...(opts.dataTerminalReady !== undefined
+        ? { dataTerminalReady: opts.dataTerminalReady }
+        : {}),
+      ...(opts.requestToSend !== undefined ? { requestToSend: opts.requestToSend } : {}),
     };
     this._debug = opts.debug ?? false;
     this._openOptions = {
@@ -149,6 +154,18 @@ export class WebSerialTransport implements ShimmerTransport {
   /** The underlying serial port, once opened. */
   get port(): SerialPort | null {
     return this._port;
+  }
+
+  /** What the port says it is (`getInfo()`), or null where it cannot say. */
+  private _portInfo(): { usbVendorId?: number } | null {
+    try {
+      return (
+        (this._port as unknown as { getInfo?(): { usbVendorId?: number } } | null)?.getInfo?.() ??
+        null
+      );
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -212,17 +229,18 @@ export class WebSerialTransport implements ShimmerTransport {
 
     await this._openWithTimeout();
 
-    // Assert DTR/RTS now that the port is open. The Shimmer single-slot dock
-    // holds the docked sensor in RESET until both lines are asserted, so a
-    // port opened without them leaves the sensor unresponsive. Non-fatal when
-    // unsupported: not every serial stack implements setSignals, and hardware
-    // that ignores the control lines behaves the same either way.
+    // Set DTR/RTS now that the port is open, as Consensys opens this kind of
+    // port unless the caller said otherwise (DEV-1636): RTS on; DTR off on an
+    // FTDI dock or base port, on otherwise. Non-fatal when unsupported: not
+    // every serial stack implements setSignals, and hardware that ignores the
+    // control lines behaves the same either way.
+    const signals = { ...consensysSerialControlLines(this._portInfo()), ...this._signals };
     try {
       await (
         this._port as unknown as {
-          setSignals?(s: { dataTerminalReady: boolean; requestToSend: boolean }): Promise<void>;
+          setSignals?(s: SerialControlLines): Promise<void>;
         }
-      ).setSignals?.(this._signals);
+      ).setSignals?.(signals);
     } catch (e) {
       if (this._debug) console.warn('[WebSerialTransport] setSignals failed (continuing):', e);
     }

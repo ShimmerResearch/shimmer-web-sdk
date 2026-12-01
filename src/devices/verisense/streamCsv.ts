@@ -54,7 +54,12 @@ import {
   type CsvTableWriter,
 } from '../../core/csvRecorder.js';
 import { ensureDirectoryPath } from './protocolDataFlow.js';
-import { VERISENSE_HUB_PPG_CHANNELS, type VerisenseHubPpgLedCounts } from './hubPpg.js';
+import {
+  VERISENSE_HUB_PPG_CHANNELS,
+  VERISENSE_HUB_PPG_PHOTODIODES,
+  type VerisenseHubPpgLedCounts,
+} from './hubPpg.js';
+import { CHANNEL_UNITS } from '../../core/units.js';
 import type { StreamPacket } from './VerisenseTypes.js';
 
 /** One data column of a Verisense stream file. */
@@ -279,19 +284,30 @@ export function verisenseStreamCsvLayout(
       // a block without green never puts IR under PPG_GREEN. Before 2.2.0 the
       // IR and red columns hold what the firmware sent under those names (see
       // VERISENSE_HUB_PPG_LEGACY_COLUMNS_WARNING). 1st gen sends named
-      // channels, only the enabled ones.
+      // channels, only the enabled ones. With PPG_BOTH_PDS (DEV-1629) each
+      // channel's second photodiode follows it, named for the diode
+      // (PPG_GREEN_PD3, PPG_IR_PD1, PPG_RED_PD1); PPG_GREEN/IR/RED keep the
+      // first, as without the bit.
       const hubCounts = hubLedCounts(first);
       if (hubCounts) {
-        return layout(
-          key,
-          'PPG',
-          sensorId,
-          VERISENSE_HUB_PPG_CHANNELS.filter((ch) => hubCounts[ch] !== undefined).map((ch) => ({
+        const second = first?.secondPdCounts as VerisenseHubPpgLedCounts | undefined;
+        const defs: ColumnDef[] = [];
+        for (const ch of VERISENSE_HUB_PPG_CHANNELS) {
+          if (hubCounts[ch] === undefined) continue;
+          defs.push({
             header: `PPG_${ch}`,
             unit: 'counts',
             get: (s) => hubLedCounts(s)?.[ch],
-          })),
-        );
+          });
+          if (second?.[ch] !== undefined) {
+            defs.push({
+              header: `PPG_${ch}_${VERISENSE_HUB_PPG_PHOTODIODES[ch][1]}`,
+              unit: 'counts',
+              get: (s) => (s?.secondPdCounts as VerisenseHubPpgLedCounts | undefined)?.[ch],
+            });
+          }
+        }
+        return layout(key, 'PPG', sensorId, defs);
       }
       const defs: ColumnDef[] = [];
       for (const ch of ['RED', 'IR', 'GREEN', 'BLUE']) {
@@ -305,7 +321,7 @@ export function verisenseStreamCsvLayout(
           },
           {
             header: `PPG_${ch}_cal`,
-            unit: c.units?.cal || 'scaled',
+            unit: c.units?.cal || 'nA',
             get: (s) => field(s, ch, 'cal'),
           },
         );
@@ -332,7 +348,8 @@ export function verisenseStreamCsvLayout(
         key,
         'Mag',
         sensorId,
-        tripleColumns('Mag', (s) => s?.mag as Triple, first, 'uT'),
+        // Gauss, Java's LOCAL_FLUX; 'uT' before SDK 0.5.36 (DEV-1633)
+        tripleColumns('Mag', (s) => s?.mag as Triple, first, CHANNEL_UNITS.MAG),
       );
 
     case '7':

@@ -89,6 +89,7 @@ import {
   type Shimmer3DeviceVersion,
   type Shimmer3FwVersion,
 } from './protocol.js';
+import { samplingRateToDivisor } from './samplingRate.js';
 import {
   EXG_BANK_LENGTH,
   EXG_CHIP1,
@@ -850,7 +851,9 @@ export class Shimmer3Client extends BaseShimmerClient {
 
   /**
    * Set the sampling rate (SET_SAMPLING_RATE_COMMAND). The firmware takes a
-   * 16-bit divisor `floor(32768 / rateHz)`; identical to Shimmer3R.
+   * 16-bit divisor; this writes the one the Java driver writes for the rate
+   * ({@link samplingRateToDivisor}, DEV-1631), so 100 Hz gives 327 and runs
+   * at 100.21 Hz. `appliedHz` is the rate the device will sample at.
    */
   async setSamplingRate(
     rateHz: number,
@@ -861,8 +864,7 @@ export class Shimmer3Client extends BaseShimmerClient {
     }
     if (!this._linkLive) throw new Error('Not connected');
 
-    let divisor = Math.floor(32768 / rateHz);
-    divisor = Math.max(1, Math.min(0xffff, divisor));
+    const divisor = samplingRateToDivisor(rateHz);
     const cmd = new Uint8Array([
       OPCODES.SET_SAMPLING_RATE_COMMAND,
       divisor & 0xff,

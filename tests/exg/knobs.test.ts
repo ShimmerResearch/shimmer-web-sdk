@@ -4,6 +4,8 @@ import {
   updateExgSetting,
   applyExgKnobEdits,
   exgKnobOptions,
+  exgReferenceElectrodeOptions,
+  detectExgReferenceMode,
   respirationPhaseOptions,
   isExgRespirationEnabled,
   readExgKnobs,
@@ -275,6 +277,117 @@ describe('readExgKnobs round-trips through updateExgSetting', () => {
       const next = updateExgSetting(base, field, k[field]);
       expect(Array.from(next.exg1)).toEqual(Array.from(base.exg1));
       expect(Array.from(next.exg2)).toEqual(Array.from(base.exg2));
+    }
+  });
+});
+
+// DEV-1635: the reference electrodes offered depend on how the chips are
+// configured, as the Java driver offers them
+// (ShimmerObject.checkWhichExgRefElectrodeValuesToUse, the lists at
+// SensorEXG.java:119-130; shimmer-host-core exg.rs REFERENCE_ELECTRODE).
+// Until 0.5.33 the "All" list was offered in every mode.
+describe('reference electrodes by ExG mode (DEV-1635)', () => {
+  const preset = (name: keyof typeof EXG_PRESET_ARRAYS): ExgBanks => ({
+    exg1: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg1])),
+    exg2: applyExgMustBeBits(u8([...EXG_PRESET_ARRAYS[name].exg2])),
+  });
+  /** Three unipolar inputs: RLDIN to the negative input, chip 2's channel 1 shorted. */
+  const threeUnipolar = (): ExgBanks => {
+    const b = preset('custom');
+    b.exg1[3] = (b.exg1[3] & 0xf0) | 7;
+    b.exg1[4] = (b.exg1[4] & 0xf0) | 7;
+    b.exg2[3] = (b.exg2[3] & 0xf0) | 1;
+    b.exg2[4] = (b.exg2[4] & 0xf0) | 7;
+    return b;
+  };
+  const values = (b: ExgBanks): number[] =>
+    exgKnobOptions('referenceElectrode', b).map((o) => o.value);
+
+  it('offers each mode the driver’s list, in the driver’s order', () => {
+    expect(exgKnobOptions('referenceElectrode', preset('ecg'))).toEqual([
+      { value: 13, label: 'Inverse Wilson CT' },
+      { value: 0, label: 'Fixed Potential' },
+    ]);
+    expect(exgKnobOptions('referenceElectrode', preset('emg'))).toEqual([
+      { value: 0, label: 'Fixed Potential' },
+      { value: 3, label: 'Inverse of Ch1' },
+    ]);
+    expect(exgKnobOptions('referenceElectrode', preset('test-signal'))).toEqual([
+      { value: 0, label: 'Test Signal' },
+    ]);
+    expect(exgKnobOptions('referenceElectrode', preset('respiration'))).toEqual([
+      { value: 0, label: 'Fixed Potential' },
+    ]);
+    expect(exgKnobOptions('referenceElectrode', threeUnipolar())).toEqual([
+      { value: 0, label: 'Fixed Potential' },
+      { value: 5, label: 'Inverse of Ch1+Ch2' },
+    ]);
+    expect(values(preset('custom'))).toEqual([0, 3, 13, 7]);
+  });
+
+  it('is the "All" list when nothing is enabled, as shimmer-host-core’s exg_mode', () => {
+    expect(exgReferenceElectrodeOptions(preset('ecg'), 0).map((o) => o.value)).toEqual([
+      0, 3, 13, 7,
+    ]);
+    expect(detectExgReferenceMode(threeUnipolar().exg1, threeUnipolar().exg2, 0)).toBe('custom');
+  });
+
+  it('refuses a value the mode does not offer', () => {
+    expect(() => updateExgSetting(preset('ecg'), 'referenceElectrode', 3)).toThrow(
+      ExgKnobValueError,
+    );
+    expect(() => updateExgSetting(preset('test-signal'), 'referenceElectrode', 13)).toThrow(
+      ExgKnobValueError,
+    );
+    expect(() => updateExgSetting(preset('emg'), 'referenceElectrode', 7)).toThrow(
+      ExgKnobValueError,
+    );
+    const unipolar = updateExgSetting(threeUnipolar(), 'referenceElectrode', 5);
+    expect(unipolar.exg1[5] & 0x0f).toBe(5);
+  });
+
+  it('every preset’s own reference electrode is one its mode offers', () => {
+    for (const name of ['ecg', 'emg', 'test-signal', 'respiration', 'custom'] as const) {
+      const b = preset(name);
+      expect(values(b), name).toContain(b.exg1[5] & 0x0f);
+    }
+  });
+});
+
+// DEV-1635 item 2, checked and found already right: an edit leaves each bank
+// it touches as the Java driver's generateExgByteArray makes it from the
+// settings (ExGConfigBytesDetails.java:487-525), which shimmer-host-core writes
+// as (register & KEPT) | MUST_BE_ON (exg.rs). Every bit no setting covers is
+// one the must-be rule forces on or clears, so keeping the other bits and
+// re-applying the must-be bits is the same thing. This pins that, from banks
+// full of stray bits.
+describe('a knob edit leaves the banks it touches as the driver regenerates them', () => {
+  const KEPT = [0x87, 0x7b, 0xed, 0xff, 0xff, 0xff, 0x3f, 0x40, 0xfd, 0x86];
+  const MUST_BE_ON = [0x00, 0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01];
+  const regenerated = (bank: Uint8Array): number[] =>
+    Array.from(bank, (r, i) => (r & KEPT[i]) | MUST_BE_ON[i]);
+
+  it('for every knob and option', () => {
+    for (const field of ALL_FIELDS) {
+      const stray = respBanks();
+      for (let i = 0; i < 10; i++) {
+        stray.exg1[i] |= ~KEPT[i] & 0xff;
+        stray.exg2[i] |= ~KEPT[i] & 0xff;
+      }
+      for (const opt of exgKnobOptions(field, stray)) {
+        const next = updateExgSetting(stray, field, opt.value);
+        for (const chip of ['exg1', 'exg2'] as const) {
+          if (EXG_KNOBS[field].banks.includes(chip)) {
+            expect(Array.from(next[chip]), `${field}=${opt.value} ${chip}`).toEqual(
+              regenerated(next[chip]),
+            );
+          } else {
+            expect(Array.from(next[chip]), `${field} leaves ${chip}`).toEqual(
+              Array.from(stray[chip]),
+            );
+          }
+        }
+      }
     }
   });
 });

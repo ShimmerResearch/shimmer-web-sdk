@@ -70,9 +70,10 @@ describe('read-only configuration', () => {
 
   it('leaves every other field editable', () => {
     // A guard against a read-only flag spreading by copy-paste: only the
-    // deprecated option carries one at field level.
+    // deprecated option, and the MPU9x50 rate divider the Java driver derives
+    // and never lets be set (DEV-1637), carry one at field level.
     const locked = SHIMMER3_INFOMEM_FIELD_SCHEMA.filter((f) => f.readOnly).map((f) => f.key);
-    expect(locked.sort()).toEqual(['singleTouch']);
+    expect(locked.sort()).toEqual(['imuRate.mpu9x50', 'singleTouch']);
   });
 
   it('gives every read-only flag a reason to show the user', () => {
