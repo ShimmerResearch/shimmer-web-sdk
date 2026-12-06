@@ -63,6 +63,7 @@ const SENSORS: Record<string, ApplicableExgPreset | 'custom'> = {
   emg: 'emg',
   exg_test: 'test-signal',
   exg_respiration: 'respiration',
+  exg_three_unipolar: 'three-unipolar',
   exg_custom: 'custom',
 };
 
@@ -126,8 +127,8 @@ const hex = (a: ArrayLike<number>): string =>
 
 describe('the fixture', () => {
   it('covers every device and every preset this SDK has, at every divider', () => {
-    // 6 boards x 5 presets x 16 dividers, less SR37's respiration (see the fixture's header).
-    expect(ROWS.length).toBe(6 * 5 * 16 - 16);
+    // 6 boards x 6 presets x 16 dividers, less SR37's respiration (see the fixture's header).
+    expect(ROWS.length).toBe(6 * 6 * 16 - 16);
     for (const r of ROWS) {
       expect(DEVICES[r.device], r.device).toBeDefined();
       expect(r.preset, r.sensor).toBeDefined();
@@ -233,6 +234,7 @@ describe('the gains each preset sets (ShimmerObject setExGGainSetting)', () => {
     ['emg', 6],
     ['test-signal', 1],
     ['respiration', 4],
+    ['three-unipolar', 4],
     ['custom', 4],
   ];
   it.each(cases)('%s: all four channels at gain code %i', (preset, code) => {

@@ -13,7 +13,8 @@
  *     when a Shimmer3 or Shimmer3R sensor is enabled (ShimmerObject overrides
  *     setDefaultConfigForSensor, ShimmerObject.java:6250 at master a29481fe):
  *     setDefaultECGConfiguration (:7401), setDefaultEMGConfiguration (:7435),
- *     setEXGTestSignal (:7471), setDefaultRespirationConfiguration (:7502).
+ *     setEXGTestSignal (:7471), setDefaultRespirationConfiguration (:7502),
+ *     setExgThreeUnipolarInput (:7579).
  *     Each calls clearExgConfig(), then setExgChannelBitsPerMode(sensorId), then
  *     setExGGainSetting(gain) for all four channels (:7946), then a series of
  *     named field writes, then setDefaultExgCommon(samplingRate) (:7602).
@@ -182,8 +183,13 @@ export interface ExgApplyResult {
   enabledSensors: number;
 }
 
-/** A preset that can be *applied* (written). 'custom' is detect-only; 'off' clears EXG. */
-export type ApplicableExgPreset = 'ecg' | 'emg' | 'test-signal' | 'respiration' | 'off';
+/**
+ * A preset that can be *applied* (written). 'custom' is detect-only; 'off' clears EXG.
+ * 'three-unipolar' (Consensys's "Three Unipolar Inputs", ShimmerObject.setExgThreeUnipolarInput)
+ * can be applied from 0.5.43; before, it was only detected.
+ */
+export type ApplicableExgPreset =
+  'ecg' | 'emg' | 'test-signal' | 'respiration' | 'three-unipolar' | 'off';
 
 /**
  * Clear the four EXG resolution flags (the bits that enable the ADS1292R chips
