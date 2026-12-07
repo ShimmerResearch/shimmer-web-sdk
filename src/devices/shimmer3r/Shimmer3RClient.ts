@@ -1625,6 +1625,30 @@ export class Shimmer3RClient extends BaseShimmerClient {
       this._expectingAck = Math.max(0, this._expectingAck - 1);
 
       let remainder = chunk.slice(1);
+      /* While streaming, a read's reply is the read's, and what follows it in
+         the same notification is not. A stop sent behind the read is answered
+         straight after the reply, and the module can carry both in one
+         notification: on a bench Shimmer3R over BLE with no CRC, a battery
+         reading and the stop's ACK came as `ff 8a 94 34 0b 40 ff` (DEV-1700).
+         Handed to the read whole, the stop's ACK went with it, and the stop ran
+         to its drain's cap (3 of 3); a packet there was lost the same way. So
+         the reply is cut at its length, and the rest goes back through this
+         handler below, as the notification of its own it would otherwise have
+         been. On the same unit since, battery and status reads with a stop
+         behind them: 6 of 6 stops ended at their ACK, in 68 to 120 ms. */
+      let after: Uint8Array | null = null;
+      if (
+        this._streaming &&
+        remainder.length > 2 &&
+        remainder[0] === OPCODES.INSTREAM_CMD_RESPONSE &&
+        (remainder[1] === OPCODES.VBATT_RESPONSE || remainder[1] === OPCODES.STATUS_RESPONSE)
+      ) {
+        const len = this._frameLength(remainder);
+        if (len > 0 && len < remainder.length) {
+          after = remainder.slice(len);
+          remainder = remainder.slice(0, len);
+        }
+      }
       /* An event record frame is never a command's reply, but on a byte stream
          it can be framed onto the ACK a command is waiting for - the opt-in's
          own ACK and the first record, say. Deliver it, rather than let the
@@ -1674,6 +1698,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
         }
         this._lastAckRemainder = null;
       }
+      if (after) this._handleFramedChunk(after);
       return;
     }
 
@@ -5703,8 +5728,12 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * starts audio recording arrived between two packets about a second in, and
    * the one that ends it in the stop's tail.
    *
-   * HARDWARE-VERIFY: the battery reply has run against a scripted device only,
-   * in each CRC mode, over a byte stream and BLE.
+   * The battery reply has run on a Shimmer3R (LogAndStream v1.01.030,
+   * 51.2 Hz), a read 1 s into each stream over classic Bluetooth and BLE, with
+   * no CRC, a 1-byte and a 2-byte CRC, three reads in each: all 18 answered, in
+   * 8 to 120 ms, with no packet lost and no CRC failure (DEV-1700). Before,
+   * the same reads failed over classic Bluetooth in every CRC mode, and over
+   * BLE with a CRC, each losing the packet in front of the reply.
    */
   private _streamInstreamReplyLength(buf: Uint8Array, at: number, acksBefore = 0): number {
     let i = at;
@@ -5894,9 +5923,13 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * 2-byte CRC, three reads in each: every read answered, in 7 to 127 ms, with
    * no packet lost (DEV-1698).
    *
-   * HARDWARE-VERIFY: the battery reply, and settling an ACK owed to
-   * {@link toggleLed}, have run against a scripted device only, in each CRC
-   * mode, over a byte stream and BLE.
+   * The battery hand-over has run on the same unit, in the same modes, three
+   * reads in each: all 18 answered, in 8 to 120 ms. So has a stop sent as soon
+   * as a battery read's command had gone, in each mode, over both links: every
+   * read answered and every stop ended at its ACK, in 9 to 94 ms (DEV-1700).
+   *
+   * HARDWARE-VERIFY: settling an ACK owed to {@link toggleLed} has run
+   * against a scripted device only, in each CRC mode, over a byte stream.
    *
    * @param reply the whole message, CRC stripped, ACK prefix or not
    * @param what for the log

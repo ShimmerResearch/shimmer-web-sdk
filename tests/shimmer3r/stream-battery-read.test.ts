@@ -184,17 +184,20 @@ async function streamingDevice(link: Link, mode: CrcMode) {
     /**
      * Send `n` packets, each behind whatever was queued before it. One
      * notification per message, `chunk` bytes per read, or with `whole`, the
-     * lot in a single read.
+     * lot in a single read. With `joined`, what was queued and the packet behind
+     * it share a notification, which the BLE module does when they reach it
+     * together.
      */
-    pump(n: number, chunk?: number | 'whole'): void {
+    pump(n: number, chunk?: number | 'whole' | 'joined'): void {
       const parts: Uint8Array[] = [];
       for (let i = 0; i < n; i++) {
-        parts.push(...device.queued.splice(0));
-        parts.push(wireFrame(ts, device.crc));
+        const frame = wireFrame(ts, device.crc);
+        if (chunk === 'joined') parts.push(concat([...device.queued.splice(0), frame]));
+        else parts.push(...device.queued.splice(0), frame);
         sent.push(ts);
         ts += TICKS_PER_FRAME;
       }
-      if (!chunk) {
+      if (!chunk || chunk === 'joined') {
         for (const p of parts) t.notify(p);
         return;
       }
@@ -217,12 +220,19 @@ async function streamingDevice(link: Link, mode: CrcMode) {
         ts += TICKS_PER_FRAME;
       }
     },
-    /** The last packet, then what was queued behind it, and nothing after: the end of a stream. */
-    finish(): void {
+    /**
+     * The last packet, then what was queued behind it, and nothing after: the
+     * end of a stream. One notification per message, or with `joined`, the
+     * queued replies in one notification, as a bench Shimmer3R sent a battery
+     * reply and a stop's ACK over BLE: `ff 8a 94 34 0b 40 ff`.
+     */
+    finish(shape: 'each' | 'joined' = 'each'): void {
       t.notify(wireFrame(ts, device.crc));
       sent.push(ts);
       ts += TICKS_PER_FRAME;
-      for (const p of device.queued.splice(0)) t.notify(p);
+      const queued = device.queued.splice(0);
+      if (shape === 'joined') t.notify(concat(queued));
+      else for (const p of queued) t.notify(p);
     },
   };
 }
@@ -312,29 +322,45 @@ describe('getBattery while streaming, the reply between two packets', () => {
       expectEveryPacket(s);
     });
 
-    it(`answers before a stop sent behind it, which ends at its ACK (${label(link, mode)})`, async () => {
-      /* The firmware answers in order: the battery's reply, then the stop's
-         ACK, and no packet after it. The packet in front of the two has
-         nothing behind it to test its timestamp against, so it is taken
-         because the replies behind it run to the stop's ACK, and that needs
-         the battery's own ACK counted on the way. */
+    for (const shape of ['each', 'joined'] as const) {
+      const how = shape === 'joined' ? ', its ACK in the reply’s notification' : '';
+      it(`answers before a stop sent behind it, which ends at its ACK (${label(link, mode)}${how})`, async () => {
+        /* The firmware answers in order: the battery's reply, then the stop's
+           ACK, and no packet after it. The packet in front of the two has
+           nothing behind it to test its timestamp against, so it is taken
+           because the replies behind it run to the stop's ACK, and that needs
+           the battery's own ACK counted on the way. Over BLE with no CRC, a
+           notification that starts with the reply's ACK goes to the read, and
+           the stop's ACK behind the reply has to be left for the stream. */
+        const s = await streamingDevice(link, mode);
+        s.pump(3);
+        const read = s.client.getBattery();
+        await tick();
+        const startedAt = Date.now();
+        const stop = s.client.stopStreaming();
+        await tick();
+        expect(s.device.queued).toHaveLength(2);
+        s.finish(shape);
+        await expect(read).resolves.toMatchObject(BATT);
+        await stop;
+        // At its ACK, not at the drain's 3 s cap
+        expect(Date.now() - startedAt).toBeLessThan(1000);
+        expect(internals(s.client)._streaming).toBe(false);
+        expect(s.frames).toEqual(s.sent);
+        expect(s.client.crcFailures).toBe(0);
+        expectNoAcksOwed(s);
+      });
+    }
+
+    it(`keeps the packet that shares the reply's notification (${label(link, mode)})`, async () => {
       const s = await streamingDevice(link, mode);
       s.pump(3);
       const read = s.client.getBattery();
       await tick();
-      const startedAt = Date.now();
-      const stop = s.client.stopStreaming();
-      await tick();
-      expect(s.device.queued).toHaveLength(2);
-      s.finish();
+      s.pump(3, 'joined');
       await expect(read).resolves.toMatchObject(BATT);
-      await stop;
-      // At its ACK, not at the drain's 3 s cap
-      expect(Date.now() - startedAt).toBeLessThan(1000);
-      expect(internals(s.client)._streaming).toBe(false);
-      expect(s.frames).toEqual(s.sent);
-      expect(s.client.crcFailures).toBe(0);
       expectNoAcksOwed(s);
+      expectEveryPacket(s);
     });
   }
 
@@ -394,23 +420,26 @@ describe('getStatus while streaming, with a stop sent behind it', () => {
      counted on the way to the stop's, or over a link with no CRC the packet in
      front of the two waits for the drain's cap, and the read times out first. */
   for (const [link, mode] of CASES) {
-    it(`answers before the stop, which ends at its ACK (${label(link, mode)})`, async () => {
-      const s = await streamingDevice(link, mode);
-      s.pump(3);
-      const read = s.client.getStatus();
-      await tick();
-      const startedAt = Date.now();
-      const stop = s.client.stopStreaming();
-      await tick();
-      expect(s.device.queued).toHaveLength(2);
-      s.finish();
-      await expect(read).resolves.toMatchObject({ streaming: true, usbPluggedIn: false });
-      await stop;
-      expect(Date.now() - startedAt).toBeLessThan(1000);
-      expect(internals(s.client)._streaming).toBe(false);
-      expect(s.frames).toEqual(s.sent);
-      expect(s.pushes).toHaveLength(0);
-      expectNoAcksOwed(s);
-    });
+    for (const shape of ['each', 'joined'] as const) {
+      const how = shape === 'joined' ? ', its ACK in the reply’s notification' : '';
+      it(`answers before the stop, which ends at its ACK (${label(link, mode)}${how})`, async () => {
+        const s = await streamingDevice(link, mode);
+        s.pump(3);
+        const read = s.client.getStatus();
+        await tick();
+        const startedAt = Date.now();
+        const stop = s.client.stopStreaming();
+        await tick();
+        expect(s.device.queued).toHaveLength(2);
+        s.finish(shape);
+        await expect(read).resolves.toMatchObject({ streaming: true, usbPluggedIn: false });
+        await stop;
+        expect(Date.now() - startedAt).toBeLessThan(1000);
+        expect(internals(s.client)._streaming).toBe(false);
+        expect(s.frames).toEqual(s.sent);
+        expect(s.pushes).toHaveLength(0);
+        expectNoAcksOwed(s);
+      });
+    }
   }
 });
