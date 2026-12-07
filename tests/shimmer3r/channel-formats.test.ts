@@ -12,13 +12,15 @@ import {
 // The 41 channel IDs the LogAndStream firmware can put in an inquiry response
 // (shimmer_sensing.h:93-144 for the two SHIMMER3/SHIMMER3R arms — the
 // SHIMMER4_SDK-only block 0x29.. is out of scope).
+/**
+ * Every channel both generations can report. The bridge amplifier's 0x27/0x28
+ * are among them: an SR49 on a Shimmer3R streams them too (DEV-1690).
+ */
 const ALL_IDS_BOTH = [
   0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
   0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-  0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+  0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
 ];
-/** Bridge amp: Shimmer3 expansion board only, no Shimmer3R equivalent. */
-const SHIMMER3_ONLY_IDS = [0x27, 0x28];
 
 describe('generationFromHardwareVersion', () => {
   it('maps the two DEVICE_VERSION hardware ids, and nothing else', () => {
@@ -34,7 +36,7 @@ describe('generationFromHardwareVersion', () => {
 describe('channel coverage', () => {
   it('describes every channel ID a Shimmer3 can report', () => {
     const table = channelFormatsFor('shimmer3');
-    const missing = [...ALL_IDS_BOTH, ...SHIMMER3_ONLY_IDS].filter((id) => !table[id]);
+    const missing = ALL_IDS_BOTH.filter((id) => !table[id]);
     expect(missing).toEqual([]);
   });
 
@@ -44,10 +46,10 @@ describe('channel coverage', () => {
     expect(missing).toEqual([]);
   });
 
-  it('leaves the bridge-amp channels undescribed on a Shimmer3R (no such hardware)', () => {
-    for (const id of SHIMMER3_ONLY_IDS) {
-      expect(resolveChannelFormat(id, 'shimmer3')).toBeDefined();
-      expect(resolveChannelFormat(id, 'shimmer3r')).toBeUndefined();
+  it('describes the bridge-amp channels alike on both generations (DEV-1690)', () => {
+    for (const id of [0x27, 0x28]) {
+      expect(resolveChannelFormat(id, 'shimmer3r')).toEqual(resolveChannelFormat(id, 'shimmer3'));
+      expect(resolveChannelFormat(id, 'shimmer3r')).toBeDefined();
     }
   });
 
@@ -139,19 +141,21 @@ describe('the newly described channels', () => {
     expect(resolveChannelFormat(id, 'shimmer3r')).toEqual(s3r);
   });
 
-  it('describes the Shimmer3-only bridge-amp pair', () => {
-    expect(resolveChannelFormat(0x27, 'shimmer3')).toEqual({
-      name: 'BRIDGE_AMP_HIGH',
-      fmt: 'u16',
-      endian: 'le',
-      sizeBytes: 2,
-    });
-    expect(resolveChannelFormat(0x28, 'shimmer3')).toEqual({
-      name: 'BRIDGE_AMP_LOW',
-      fmt: 'u16',
-      endian: 'le',
-      sizeBytes: 2,
-    });
+  it('describes the bridge-amp pair on both generations, a 12-bit value in 2 little-endian bytes', () => {
+    for (const generation of ['shimmer3', 'shimmer3r'] as const) {
+      expect(resolveChannelFormat(0x27, generation)).toEqual({
+        name: 'BRIDGE_AMP_HIGH',
+        fmt: 'u16',
+        endian: 'le',
+        sizeBytes: 2,
+      });
+      expect(resolveChannelFormat(0x28, generation)).toEqual({
+        name: 'BRIDGE_AMP_LOW',
+        fmt: 'u16',
+        endian: 'le',
+        sizeBytes: 2,
+      });
+    }
   });
 
   it('is the pressure pair, and only it, that differs in width between generations', () => {

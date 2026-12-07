@@ -34,6 +34,7 @@ const CH = {
   PRESSURE: 0x1b,
   EXT_ADC_0: 0x0d,
   BRIDGE_HIGH: 0x27,
+  SOUND_LEVEL: 0x38,
   /** Not in any firmware channel enum — stands in for a future channel. */
   UNKNOWN: 0x2f,
 } as const;
@@ -383,14 +384,14 @@ describe('a channel ID this SDK cannot describe', () => {
     expect(frames[0].get('CH_2F', 'raw')).toBeDefined();
   });
 
-  it('reports the bridge-amp channels as unknown on a Shimmer3R, not as Shimmer3 channels', async () => {
+  it('decodes the bridge-amp channels on a Shimmer3R as on a Shimmer3 (DEV-1690)', async () => {
     const s3 = await (await session(HW_SHIMMER3, [CH.BRIDGE_HIGH])).client.inquiry();
     expect(s3.schema.fields[0].name).toBe('BRIDGE_AMP_HIGH');
     expect(s3.schema.trusted).toBe(true);
 
     const s3r = await (await session(HW_SHIMMER3R, [CH.BRIDGE_HIGH])).client.inquiry();
-    expect(s3r.schema.fields[0].name).toBe('CH_27');
-    expect(s3r.schema.trusted).toBe(false);
+    expect(s3r.schema.fields[0].name).toBe('BRIDGE_AMP_HIGH');
+    expect(s3r.schema.trusted).toBe(true);
   });
 });
 
@@ -500,8 +501,12 @@ describe('channelLayoutDiffersByGeneration', () => {
   });
 
   it('is true for a channel only one generation has at all', () => {
-    expect(channelLayoutDiffersByGeneration(CH.BRIDGE_HIGH)).toBe(true);
-    expect(channelLayoutDiffersByGeneration(0x28)).toBe(true);
+    expect(channelLayoutDiffersByGeneration(CH.SOUND_LEVEL)).toBe(true);
+  });
+
+  it('is false for the bridge-amp pair, the same on both (DEV-1690)', () => {
+    expect(channelLayoutDiffersByGeneration(CH.BRIDGE_HIGH)).toBe(false);
+    expect(channelLayoutDiffersByGeneration(0x28)).toBe(false);
   });
 
   it('is false for an ID neither generation describes', () => {

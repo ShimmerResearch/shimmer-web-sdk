@@ -285,12 +285,34 @@ export const SR_BOARD = Object.freeze({
 /** How firmly a hardware rule should be applied. */
 export type SensorGate = 'block' | 'warn';
 
+/**
+ * One SR code a sensor's Shimmer3R list names: the board id, its revision and
+ * its special revision. A revision of `null` takes any revision of that board.
+ */
+type SrCode = readonly [boardId: number, boardRev: number | null, specialRev: number | null];
+
 interface HardwareRule {
   /** The boards that carry the sensor, on any generation it exists on. */
   boards: readonly number[];
   /** A generation that takes fewer of {@link boards}, where one does. */
   boardsByGeneration?: Readonly<Partial<Record<ShimmerGeneration, readonly number[]>>>;
+  /**
+   * On a generation, the lowest revision of a board that carries the sensor,
+   * where the Java driver names one. Applied only when the host gives the
+   * board's revision ({@link SensorRuleState.boardRev}).
+   */
+  minRevisionByGeneration?: Readonly<
+    Partial<Record<ShimmerGeneration, Readonly<Record<number, number>>>>
+  >;
+  /**
+   * On a generation, the exact SR codes that carry the sensor, where the Java
+   * driver lists them one by one rather than by board. Applied only when the
+   * host gives the board's revision; with it unknown, {@link boards} decides.
+   */
+  srCodesByGeneration?: Readonly<Partial<Record<ShimmerGeneration, readonly SrCode[]>>>;
   generations: readonly ShimmerGeneration[];
+  /** Why a generation the sensor is not on cannot have it, where there is more to say. */
+  absentBecause?: Readonly<Partial<Record<ShimmerGeneration, string>>>;
   gate: SensorGate;
   /** What to call the hardware this sensor needs. */
   needs: string;
@@ -299,6 +321,47 @@ interface HardwareRule {
 /** The boards a rule accepts on a generation; all of them when it is not known. */
 const boardsFor = (rule: HardwareRule, generation?: ShimmerGeneration | null): readonly number[] =>
   (generation && rule.boardsByGeneration?.[generation]) || rule.boards;
+
+/**
+ * The Shimmer3R boards that carry both the ADXL371 high-g accelerometer and the
+ * LIS3MDL alternative magnetometer: the boards both of the Java driver's
+ * `ShimmerObject.isShimmer3RwithHighGAccelSupport` and
+ * `isShimmer3RwithAltMagSupport` list (shimmer-host-core `has_alt_parts_board`
+ * agrees).
+ */
+const SHIMMER3R_ALT_PARTS_BOARDS: readonly SrCode[] = Object.freeze([
+  [SR_BOARD.PROTO3_DELUXE, 4, 0],
+  [SR_BOARD.BRIDGE_AMP_UNIFIED, 4, 0],
+  [SR_BOARD.GSR_UNIFIED, 6, 0],
+  [SR_BOARD.GSR_UNIFIED, 7, 0],
+  [SR_BOARD.GSR_UNIFIED, 7, 1],
+  [SR_BOARD.GSR_UNIFIED, 8, 0],
+  [SR_BOARD.EXG_UNIFIED, 7, 0],
+  [SR_BOARD.EXG_UNIFIED, 7, 1],
+  [SR_BOARD.EXG_UNIFIED, 8, 0],
+] as const);
+
+/** The board ids those lists name, for a host that knows the id alone. */
+const SHIMMER3R_ALT_PARTS_BOARD_IDS: readonly number[] = Object.freeze([
+  SR_BOARD.IMU,
+  SR_BOARD.PROTO3_DELUXE,
+  SR_BOARD.BRIDGE_AMP_UNIFIED,
+  SR_BOARD.GSR_UNIFIED,
+  SR_BOARD.EXG_UNIFIED,
+]);
+
+/**
+ * Why a Shimmer3 is offered neither alternative sensor. The Java driver lists
+ * both for a Shimmer4 only (`SensorMPU9150`/`SensorMPU9250`,
+ * `listOfCompatibleVersionInfoShimmer4`) and turns them off on a Shimmer3 at
+ * every write (`sensorMapCheckandCorrectHwDependencies`), and Consensys shows
+ * neither; shimmer-host-core does the same. The Shimmer3 firmware does sample
+ * its 9-axis chip there (`LogAndStream_Shimmer3/i2c.c`), but no Shimmer host
+ * offers it, and before v1.01.012 doing so on an MPU9x50 board could wedge the
+ * I2C bus (DEV-1376).
+ */
+const SHIMMER3_NO_ALT_SENSORS =
+  'the Java driver and Consensys offer it on a Shimmer4 only, and turn it off on a Shimmer3';
 
 /**
  * What board and platform each sensor needs.
@@ -327,11 +390,40 @@ const HARDWARE_RULES: Readonly<Partial<Record<SensorRuleKey, HardwareRule>>> = O
   },
   SENSOR_BRIDGE_AMP: {
     boards: [SR_BOARD.BRIDGE_AMP, SR_BOARD.BRIDGE_AMP_UNIFIED],
-    // Shimmer3 only: the Shimmer3R channel table has no bridge-amplifier
-    // channel at all, so the firmware cannot stream one.
-    generations: ['shimmer3'],
+    // A Shimmer3R takes the SR49 from revision 3: listOfCompatibleVersionInfoBrAmp
+    // lists svoShimmer3RBrAmpUnifiedLogAndStream (Configuration.java, SR49,
+    // NEW_IMU_EXP_REV.BRIDGE_AMP = 3), and the Shimmer3R firmware streams
+    // STRAIN_HIGH/STRAIN_LOW from the ADS7028 (Core/Src/spi.c). Until 0.5.44
+    // this was Shimmer3 only (DEV-1690); shimmer-host-core `BRIDGE_BOARDS` agrees.
+    boardsByGeneration: { shimmer3r: [SR_BOARD.BRIDGE_AMP_UNIFIED] },
+    minRevisionByGeneration: { shimmer3r: { [SR_BOARD.BRIDGE_AMP_UNIFIED]: 3 } },
+    generations: ['shimmer3', 'shimmer3r'],
     gate: 'block',
-    needs: 'a Bridge Amplifier+ board (SR8 or SR49) on a Shimmer3',
+    needs: 'a Bridge Amplifier+ board (SR8 or SR49 on a Shimmer3, SR49-3 or later on a Shimmer3R)',
+  },
+  SENSOR_ACCEL_ALT: {
+    // The ADXL371: any revision of the SR31 board, else the alt-parts list
+    // (isShimmer3RwithHighGAccelSupport, DEV-1690).
+    boards: SHIMMER3R_ALT_PARTS_BOARD_IDS,
+    srCodesByGeneration: {
+      shimmer3r: [[SR_BOARD.IMU, null, null], ...SHIMMER3R_ALT_PARTS_BOARDS],
+    },
+    generations: ['shimmer3r'],
+    absentBecause: { shimmer3: SHIMMER3_NO_ALT_SENSORS },
+    gate: 'block',
+    needs: 'a Shimmer3R board with the ADXL371 high-g accelerometer',
+  },
+  SENSOR_MAG_ALT: {
+    // The LIS3MDL: SR31-11-0, else the alt-parts list
+    // (isShimmer3RwithAltMagSupport, DEV-1690).
+    boards: SHIMMER3R_ALT_PARTS_BOARD_IDS,
+    srCodesByGeneration: {
+      shimmer3r: [[SR_BOARD.IMU, 11, 0], ...SHIMMER3R_ALT_PARTS_BOARDS],
+    },
+    generations: ['shimmer3r'],
+    absentBecause: { shimmer3: SHIMMER3_NO_ALT_SENSORS },
+    gate: 'block',
+    needs: 'a Shimmer3R board with the LIS3MDL magnetometer',
   },
   EXG: {
     boards: [SR_BOARD.EXG, SR_BOARD.EXG_UNIFIED],
@@ -392,6 +484,16 @@ export interface SensorRuleState {
    * been read, and nothing is gated.
    */
   boardId?: number | null;
+  /**
+   * The fitted board's revision (`SR49-3-0` is revision 3), or `null` when
+   * unknown. With it, a sensor the Java driver ties to a board revision is
+   * gated by it: the bridge amplifier on a Shimmer3R from SR49-3, and the
+   * Shimmer3R's high-g accelerometer and alternative magnetometer by the exact
+   * boards that carry them. Without it, those go by {@link boardId} alone.
+   */
+  boardRev?: number | null;
+  /** The fitted board's special revision (`SR48-7-1` is 1); `null` reads as 0. */
+  specialRev?: number | null;
 }
 
 /** One change a rule made, or would make. */
@@ -583,11 +685,13 @@ export function sensorAvailability(key: SensorRuleKey, state: SensorRuleState): 
   const label = sensorRuleLabel(key, state.generation);
 
   if (state.generation && !rule.generations.includes(state.generation)) {
+    const because = rule.absentBecause?.[state.generation];
     return {
       available: false,
       gate: 'block',
-      reason:
-        state.generation === 'shimmer3r'
+      reason: because
+        ? `${label} is not available on a ${state.generation === 'shimmer3r' ? 'Shimmer3R' : 'Shimmer3'}: ${because}.`
+        : state.generation === 'shimmer3r'
           ? `${label} does not exist on a Shimmer3R: its firmware has no such channel.`
           : `${label} is not available on a Shimmer3.`,
     };
@@ -620,14 +724,29 @@ export function sensorAvailability(key: SensorRuleKey, state: SensorRuleState): 
     };
   }
   const boardId = state.boardId as number;
-  if (boardsFor(rule, state.generation).includes(boardId)) {
-    return { available: true, gate: null, reason: null };
-  }
-  return {
+  const refused = (code: string): SensorAvailability => ({
     available: rule.gate === 'warn',
     gate: rule.gate,
-    reason: `${label} needs ${rule.needs}; this board reports SR${boardId}.`,
-  };
+    reason: `${label} needs ${rule.needs}; this board reports ${code}.`,
+  });
+  if (!boardsFor(rule, state.generation).includes(boardId)) return refused(`SR${boardId}`);
+  // The board's revision, where the host knows it and the rule turns on it.
+  const rev = state.boardRev;
+  if (rev == null || !state.generation) return { available: true, gate: null, reason: null };
+  const special = state.specialRev ?? 0;
+  const code = `SR${boardId}-${rev}-${special}`;
+  const minRev = rule.minRevisionByGeneration?.[state.generation]?.[boardId];
+  if (minRev !== undefined && rev < minRev) return refused(code);
+  const codes = rule.srCodesByGeneration?.[state.generation];
+  if (
+    codes &&
+    !codes.some(
+      ([b, r, s]) => b === boardId && (r === null || r === rev) && (s === null || s === special),
+    )
+  ) {
+    return refused(code);
+  }
+  return { available: true, gate: null, reason: null };
 }
 
 /** Everything known about one sensor's rules, for a tooltip. */

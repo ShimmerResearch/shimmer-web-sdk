@@ -355,13 +355,50 @@ describe('checkSensorRules', () => {
     expect(unknown.derivations.enabledSensors & EXG_ANY_MASK).toBe(EXG_ANY_MASK);
   });
 
-  it('reports the bridge amplifier as impossible on a Shimmer3R', () => {
-    const check = checkSensorRules(
-      state({ enabledSensors: B.SENSOR_BRIDGE_AMP, generation: 'shimmer3r' }),
+  // DEV-1690. listOfCompatibleVersionInfoBrAmp lists
+  // svoShimmer3RBrAmpUnifiedLogAndStream: a Shimmer3R with an SR49 from
+  // revision 3. shimmer-host-core: BRIDGE_BOARDS.
+  it('accepts the bridge amplifier on a Shimmer3R with an SR49 from revision 3', () => {
+    for (const boardRev of [3, 4, null]) {
+      const ok = checkSensorRules(
+        state({
+          enabledSensors: B.SENSOR_BRIDGE_AMP,
+          generation: 'shimmer3r',
+          expPower: 1,
+          boardId: SR_BOARD.BRIDGE_AMP_UNIFIED,
+          boardRev,
+          specialRev: 0,
+        }),
+      );
+      expect(ok.violations, `SR49 revision ${boardRev}`).toEqual([]);
+    }
+  });
+
+  it('reports the bridge amplifier on a Shimmer3R with an SR49 before revision 3, or an SR8', () => {
+    const early = checkSensorRules(
+      state({
+        enabledSensors: B.SENSOR_BRIDGE_AMP,
+        generation: 'shimmer3r',
+        expPower: 1,
+        boardId: SR_BOARD.BRIDGE_AMP_UNIFIED,
+        boardRev: 2,
+        specialRev: 0,
+      }),
     );
-    expect(check.violations[0].kind).toBe('generation');
-    expect(check.violations[0].message).toMatch(/no such channel/);
-    expect(check.derivations.enabledSensors & B.SENSOR_BRIDGE_AMP).toBe(0);
+    expect(early.violations[0].kind).toBe('hardware');
+    expect(early.violations[0].message).toMatch(/SR49-3 or later on a Shimmer3R.*SR49-2-0/);
+    expect(early.derivations.enabledSensors & B.SENSOR_BRIDGE_AMP).toBe(0);
+
+    const sr8 = checkSensorRules(
+      state({
+        enabledSensors: B.SENSOR_BRIDGE_AMP,
+        generation: 'shimmer3r',
+        expPower: 1,
+        boardId: SR_BOARD.BRIDGE_AMP,
+      }),
+    );
+    expect(sr8.violations[0].kind).toBe('hardware');
+    expect(sr8.violations[0].message).toMatch(/SR8\.$/);
   });
 
   it('accepts the bridge amplifier on a Shimmer3 with the right board', () => {
@@ -404,7 +441,8 @@ describe('checkSensorRules', () => {
           B.SENSOR_INT_A0 |
           B.SENSOR_INT_A1 |
           B.SENSOR_EXG1_24BIT |
-          (generation === 'shimmer3' ? B.SENSOR_BRIDGE_AMP : 0);
+          B.SENSOR_BRIDGE_AMP |
+          (generation === 'shimmer3r' ? B.SENSOR_ACCEL_ALT | B.SENSOR_MAG_ALT : 0);
         const check = checkSensorRules(
           state({ enabledSensors: on | B.SENSOR_GYRO, expPower: 1, generation, boardId }),
         );
@@ -427,10 +465,78 @@ describe('sensorAvailability', () => {
     expect(a.reason).toMatch(/GSR\+ board/);
   });
 
-  it('blocks the bridge amplifier on a Shimmer3R whatever the board', () => {
+  it('offers the bridge amplifier on a Shimmer3R only with an SR49 (DEV-1690)', () => {
     expect(
-      sensorAvailability('SENSOR_BRIDGE_AMP', state({ generation: 'shimmer3r' })),
+      sensorAvailability('SENSOR_BRIDGE_AMP', state({ boardId: SR_BOARD.BRIDGE_AMP_UNIFIED })),
+    ).toMatchObject({ available: true });
+    expect(
+      sensorAvailability('SENSOR_BRIDGE_AMP', state({ boardId: SR_BOARD.GSR_UNIFIED })),
     ).toMatchObject({ available: false, gate: 'block' });
+  });
+
+  // DEV-1690. The Java driver lists both alternative sensors for a Shimmer4
+  // only, and on a Shimmer3R for the boards in isShimmer3RwithHighGAccelSupport
+  // and isShimmer3RwithAltMagSupport. shimmer-host-core: has_high_g_accel,
+  // has_alt_mag.
+  it('blocks the alternative accel and mag on a Shimmer3, whatever the board', () => {
+    for (const key of ['SENSOR_ACCEL_ALT', 'SENSOR_MAG_ALT'] as const) {
+      for (const boardId of [SR_BOARD.IMU, SR_BOARD.GSR_UNIFIED, SR_BOARD.GSR]) {
+        const a = sensorAvailability(key, state({ generation: 'shimmer3', boardId }));
+        expect(a, `${key} on SR${boardId}`).toMatchObject({ available: false, gate: 'block' });
+        expect(a.reason).toMatch(/not available on a Shimmer3: .*Shimmer4 only/);
+      }
+    }
+    const check = checkSensorRules(
+      state({
+        enabledSensors: B.SENSOR_ACCEL_ALT | B.SENSOR_MAG_ALT | B.SENSOR_GYRO,
+        generation: 'shimmer3',
+        boardId: SR_BOARD.IMU,
+      }),
+    );
+    expect(check.violations.map((v) => v.kind)).toEqual(['generation', 'generation']);
+    expect(check.derivations.enabledSensors).toBe(B.SENSOR_GYRO);
+  });
+
+  it('offers the high-g accel on a Shimmer3R by the boards the Java driver lists', () => {
+    const at = (boardId: number, boardRev: number | null, specialRev = 0) =>
+      sensorAvailability('SENSOR_ACCEL_ALT', state({ boardId, boardRev, specialRev })).available;
+    expect(at(SR_BOARD.IMU, 9)).toBe(true); // any SR31
+    expect(at(SR_BOARD.IMU, 11)).toBe(true);
+    expect(at(SR_BOARD.GSR_UNIFIED, 7, 1)).toBe(true);
+    expect(at(SR_BOARD.GSR_UNIFIED, 8)).toBe(true);
+    expect(at(SR_BOARD.EXG_UNIFIED, 7)).toBe(true);
+    expect(at(SR_BOARD.BRIDGE_AMP_UNIFIED, 4)).toBe(true);
+    expect(at(SR_BOARD.PROTO3_DELUXE, 4)).toBe(true);
+    expect(at(SR_BOARD.GSR_UNIFIED, 8, 2)).toBe(false); // SR48-8-2: no ADXL371
+    expect(at(SR_BOARD.GSR_UNIFIED, 5)).toBe(false);
+    expect(at(SR_BOARD.BRIDGE_AMP_UNIFIED, 3)).toBe(false);
+    expect(at(SR_BOARD.GSR, 0)).toBe(false);
+    // With the revision unknown, the board id decides.
+    expect(at(SR_BOARD.GSR_UNIFIED, null)).toBe(true);
+    expect(at(SR_BOARD.GSR, null)).toBe(false);
+    const refused = sensorAvailability(
+      'SENSOR_ACCEL_ALT',
+      state({ boardId: SR_BOARD.GSR_UNIFIED, boardRev: 8, specialRev: 2 }),
+    );
+    expect(refused.reason).toMatch(/ADXL371.*SR48-8-2\.$/);
+  });
+
+  it('offers the alternative mag on a Shimmer3R by the boards the Java driver lists', () => {
+    const at = (boardId: number, boardRev: number | null, specialRev = 0) =>
+      sensorAvailability('SENSOR_MAG_ALT', state({ boardId, boardRev, specialRev })).available;
+    expect(at(SR_BOARD.IMU, 11)).toBe(true); // SR31-11-0 only
+    expect(at(SR_BOARD.IMU, 9)).toBe(false);
+    expect(at(SR_BOARD.IMU, 11, 1)).toBe(false);
+    expect(at(SR_BOARD.EXG_UNIFIED, 8)).toBe(true);
+    expect(at(SR_BOARD.GSR_UNIFIED, 6)).toBe(true);
+    expect(at(SR_BOARD.GSR_UNIFIED, 8, 2)).toBe(false);
+    expect(at(SR_BOARD.IMU, null)).toBe(true);
+  });
+
+  it('offers the alternative sensors when nothing is known of the device', () => {
+    for (const key of ['SENSOR_ACCEL_ALT', 'SENSOR_MAG_ALT'] as const) {
+      expect(sensorAvailability(key, state(NO_DEVICE)).available).toBe(true);
+    }
   });
 
   it('only warns about an internal ADC line', () => {
