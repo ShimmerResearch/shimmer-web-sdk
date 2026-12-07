@@ -171,9 +171,10 @@ export const SCALAR_CALIBRATORS: Readonly<Record<string, ScalarCalibrator>> = Ob
   PPG: adcChannel,
 
   /*
-   * Bridge amplifier, Shimmer3 only. Offset and gain are the SR49 board's, held
-   * host-side because the firmware does not know them
-   * (`SensorBridgeAmp.java:315-337`).
+   * Bridge amplifier, on a Shimmer3 and (from 0.5.44, DEV-1690) a Shimmer3R.
+   * Offset and gain are the SR49 board's, held host-side because the firmware
+   * does not know them (`SensorBridgeAmp.java:315-337`); the Java driver uses
+   * the same on both platforms.
    */
   BRIDGE_AMP_HIGH: {
     unit: CHANNEL_UNITS.MILLIVOLTS,

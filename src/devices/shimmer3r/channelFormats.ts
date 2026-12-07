@@ -108,6 +108,13 @@ export const CHANNEL_FORMATS: Readonly<Record<number, ChannelFormat>> = Object.f
   0x26: { name: 'Exg2_CH2_16Bit', fmt: 'i16', endian: 'be', sizeBytes: 2 },
   0x12: { name: 'PPG', fmt: 'i16', endian: 'le', sizeBytes: 2 },
   0x1c: { name: 'GSR', fmt: 'u16', endian: 'le', sizeBytes: 2 },
+  // The bridge amplifier (STRAIN_HIGH/STRAIN_LOW): a 12-bit ADC value,
+  // right-aligned and little-endian, on both. The Shimmer3R firmware reads the
+  // SR49's two lines from the ADS7028 and packs them the same way
+  // (`Core/Src/spi.c`, the ADS7028 handler); the Java driver types both `u12`
+  // on either platform. Shimmer3 only until 0.5.44 (DEV-1690).
+  0x27: { name: 'BRIDGE_AMP_HIGH', fmt: 'u16', endian: 'le', sizeBytes: 2 },
+  0x28: { name: 'BRIDGE_AMP_LOW', fmt: 'u16', endian: 'le', sizeBytes: 2 },
 });
 
 /** Shimmer3-only layer of {@link CHANNEL_FORMAT_OVERRIDES}. */
@@ -126,8 +133,6 @@ const SHIMMER3_CHANNEL_FORMATS: Readonly<Record<number, ChannelFormat>> = Object
   0x14: { name: 'HG_ACCEL_X', fmt: 'i16', endian: 'be', sizeBytes: 2 },
   0x15: { name: 'HG_ACCEL_Y', fmt: 'i16', endian: 'be', sizeBytes: 2 },
   0x16: { name: 'HG_ACCEL_Z', fmt: 'i16', endian: 'be', sizeBytes: 2 },
-  0x27: { name: 'BRIDGE_AMP_HIGH', fmt: 'u16', endian: 'le', sizeBytes: 2 },
-  0x28: { name: 'BRIDGE_AMP_LOW', fmt: 'u16', endian: 'le', sizeBytes: 2 },
 });
 
 /** Shimmer3R-only layer of {@link CHANNEL_FORMAT_OVERRIDES}. */
@@ -150,7 +155,7 @@ const SHIMMER3R_CHANNEL_FORMATS: Readonly<Record<number, ChannelFormat>> = Objec
 /**
  * Per-generation channel table, layered over {@link CHANNEL_FORMATS}.
  *
- * Six kinds of entry live here, and only the first is cosmetic:
+ * Five kinds of entry live here, and only the first is cosmetic:
  *
  * 1. **The ADC block, `0x0D`-`0x13`.** The IDs are reused with different
  *    meanings on the two platforms — `shimmer_sensing.h:107-122` defines
@@ -188,19 +193,18 @@ const SHIMMER3R_CHANNEL_FORMATS: Readonly<Record<number, ChannelFormat>> = Objec
  *    decoder has always used `i16r` for the Shimmer3 (`sdlog/channels.ts`).
  *    Until DEV-1288 these were shared little-endian, which decoded every
  *    streamed Shimmer3 gyro sample byte-swapped: -591 read as -19971.
- * 4. **`0x27`/`0x28` STRAIN_HIGH/STRAIN_LOW.** Shimmer3-only: the bridge
- *    amplifier is an expansion board with no Shimmer3R equivalent, so these
- *    are deliberately absent from the `shimmer3r` table and a Shimmer3R
- *    reporting them is reported as an unknown channel rather than guessed at.
- * 5. **`0x14`-`0x16` HG_ACCEL_X/Y/Z, Shimmer3 only.** The shared entry is the
+ * 4. **`0x14`-`0x16` HG_ACCEL_X/Y/Z, Shimmer3 only.** The shared entry is the
  *    Shimmer3R's 12-bit ADXL371 value. A Shimmer3 sends its 9-axis chip's own
  *    accelerometer there as a plain big-endian `i16`, so this layer overrides
  *    the shared entry (DEV-1338).
- * 6. **`0x38` SOUND_LEVEL, Shimmer3R only** (DEV-1413): the microphone's
+ * 5. **`0x38` SOUND_LEVEL, Shimmer3R only** (DEV-1413): the microphone's
  *    A-weighted level over its last 128 ms block, a signed 16-bit
  *    little-endian count of 0.01 dB(A), 0x8000 for no level
- *    (`devices/audio/soundLevel.ts`). A Shimmer3 has no microphone, so, like
- *    the bridge amplifier the other way round, it resolves to nothing there.
+ *    (`devices/audio/soundLevel.ts`). A Shimmer3 has no microphone, so it
+ *    resolves to nothing there.
+ *
+ * The bridge amplifier's `0x27`/`0x28` are not here: they are in the shared
+ * table, the same on both (until 0.5.44 they were Shimmer3 only, DEV-1690).
  *
  * Names follow the SD-log channel tables in `devices/sdlog/channels.ts` so the
  * streamed and logged copies of the same signal carry the same label. The one
@@ -326,9 +330,9 @@ export function isGenerationSensitiveChannel(id: number): boolean {
  *   a Shimmer3R.
  * - The alt accel `0x14`-`0x16` qualify — a big-endian `i16` on a Shimmer3, a
  *   left-justified 12-bit value on a Shimmer3R.
- * - The Shimmer3-only `0x27`/`0x28` qualify, because they resolve to nothing at
- *   all on a Shimmer3R, so assuming the wrong way either invents a width or
- *   loses one.
+ * - The Shimmer3R-only `0x38` qualifies, because it resolves to nothing at all
+ *   on a Shimmer3, so assuming the wrong way either invents a width or loses
+ *   one.
  * - The ADC block `0x0D`-`0x13` does **not** qualify: `u16`, little-endian, 2
  *   bytes on both generations, so guessing wrong costs a column heading rather
  *   than a number.
