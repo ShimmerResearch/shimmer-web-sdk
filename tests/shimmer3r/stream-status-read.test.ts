@@ -203,6 +203,9 @@ type Session = Awaited<ReturnType<typeof streamingDevice>>;
 
 const expectingAck = (client: Shimmer3RClient): number =>
   (client as unknown as { _expectingAck: number })._expectingAck;
+/** ACKs owed to commands written without waiting for one (toggleLed while streaming). */
+const unclaimedAcks = (client: Shimmer3RClient): number =>
+  (client as unknown as { _streamUnclaimedAcks: number })._streamUnclaimedAcks;
 
 /** Ask for the status, and send it between packets as the firmware does. */
 async function readMidStream(s: Session, chunk?: number | 'whole'): Promise<Shimmer3DeviceStatus> {
@@ -294,7 +297,9 @@ describe('getStatus while streaming, the reply between two packets', () => {
       /* toggleLed() does not wait for its ACK while streaming, so when that
          ACK lands while a status read is in flight, it is counted as the
          read's. The read then waits for its status on its own, and the reply,
-         a packet later, ACK and all, has to reach it rather than the push path. */
+         a packet later, ACK and all, has to reach it rather than the push path.
+         That ACK is the one toggleLed was owed, so nothing is owed after it:
+         left owing, it would keep a stop from ending at its ACK (DEV-1700). */
       const s = await streamingDevice(SPP, mode);
       s.pump(3);
       await s.client.toggleLed();
@@ -309,6 +314,7 @@ describe('getStatus while streaming, the reply between two packets', () => {
       s.pump(2);
       await expect(read).resolves.toMatchObject(BENCH_STATUS);
       expect(expectingAck(s.client)).toBe(0);
+      expect(unclaimedAcks(s.client)).toBe(0);
       expect(s.pushes).toHaveLength(0);
       expectEveryPacket(s);
     });
