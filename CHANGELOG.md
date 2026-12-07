@@ -268,7 +268,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Not affected:** `Shimmer3Client.getStatus()` refuses while streaming, as it always has.
   - **Not fixed here:** `getBattery()` while streaming fails the same way over a byte stream or a CRC'd link, because the stream parser does not recognise the battery reply at all.
   - **`shimmer-host-core` needs nothing:** it frames a status reply between packets, in each CRC mode, and gives it to the status read it asked for. It reads the versions in its handshake, so it always knows the width.
-  - Not yet run on a unit. The new code carries a `HARDWARE-VERIFY:` marker.
+  - **Run on a Shimmer3R** (LogAndStream v1.01.030, 51.2 Hz), a read 1 s into each stream:
+    - Over classic Bluetooth and BLE, with no CRC, a 1-byte CRC and a 2-byte CRC, three reads in each: all 18 answered, in 7 to 127 ms, with no packet lost and no CRC failure.
+    - With 0.5.42, every classic read failed with "ACK timeout", as did BLE with either CRC.
+    - Over classic with the versions never read, the read was refused at once and the stream carried on.
   - Version 0.5.46, for vendoring into Shimmer Capture web; no release is meant to follow on its own.
 
 - **ExG follows the Java driver in three more places, and labels the test signal 1 Hz** (DEV-1654), found while checking Shimmer Capture web's ExG card (DEV-1651) against shimmer-host-core.
