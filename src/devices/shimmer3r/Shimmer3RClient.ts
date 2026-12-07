@@ -373,6 +373,12 @@ const DATA_RATE_TAIL_BYTES = 24;
 const STOP_DRAIN_MAX_MS = 3000;
 const STOP_DRAIN_POLL_MS = 50;
 
+/**
+ * The payload of GET_VBATT's reply, `[0x8A][0x94][adc lo][adc hi][charger]`:
+ * the firmware's `BattStatusRaw` (`Battery/shimmer_battery.h`).
+ */
+const VBATT_PAYLOAD_BYTES = 3;
+
 // ---------------------------------------------------------------------------
 // Stray-ACK tolerance
 // ---------------------------------------------------------------------------
@@ -1619,6 +1625,30 @@ export class Shimmer3RClient extends BaseShimmerClient {
       this._expectingAck = Math.max(0, this._expectingAck - 1);
 
       let remainder = chunk.slice(1);
+      /* While streaming, a read's reply is the read's, and what follows it in
+         the same notification is not. A stop sent behind the read is answered
+         straight after the reply, and the module can carry both in one
+         notification: on a bench Shimmer3R over BLE with no CRC, a battery
+         reading and the stop's ACK came as `ff 8a 94 34 0b 40 ff` (DEV-1700).
+         Handed to the read whole, the stop's ACK went with it, and the stop ran
+         to its drain's cap (3 of 3); a packet there was lost the same way. So
+         the reply is cut at its length, and the rest goes back through this
+         handler below, as the notification of its own it would otherwise have
+         been. On the same unit since, battery and status reads with a stop
+         behind them: 6 of 6 stops ended at their ACK, in 68 to 120 ms. */
+      let after: Uint8Array | null = null;
+      if (
+        this._streaming &&
+        remainder.length > 2 &&
+        remainder[0] === OPCODES.INSTREAM_CMD_RESPONSE &&
+        (remainder[1] === OPCODES.VBATT_RESPONSE || remainder[1] === OPCODES.STATUS_RESPONSE)
+      ) {
+        const len = this._frameLength(remainder);
+        if (len > 0 && len < remainder.length) {
+          after = remainder.slice(len);
+          remainder = remainder.slice(0, len);
+        }
+      }
       /* An event record frame is never a command's reply, but on a byte stream
          it can be framed onto the ACK a command is waiting for - the opt-in's
          own ACK and the first record, say. Deliver it, rather than let the
@@ -1668,6 +1698,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
         }
         this._lastAckRemainder = null;
       }
+      if (after) this._handleFramedChunk(after);
       return;
     }
 
@@ -1857,8 +1888,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // length this protocol layer cannot know — hand it straight to the parser,
     // which accumulates and so is already fragmentation-proof. The parser also
     // takes the bare ACKs and NACKs the firmware queues between packets, status
-    // replies and pushes, and event records (`_streamReplyLength`), though no
-    // other reply with more in it.
+    // replies and pushes, battery replies, and event records
+    // (`_streamReplyLength`), though no other reply with more in it.
     if (this._streaming) {
       this._appendRx(chunk);
       this._parseStreamIfPossible();
@@ -5600,8 +5631,8 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * in flight, in any CRC mode or over any link.
    */
   private _streamReplyLength(buf: Uint8Array, at: number, acksBefore = 0): number {
-    const push = this._streamStatusPushLength(buf, at, acksBefore);
-    if (push !== RESYNC) return push;
+    const instream = this._streamInstreamReplyLength(buf, at, acksBefore);
+    if (instream !== RESYNC) return instream;
     const op = buf[at];
     /* An event record frame, which the firmware queues into the same ring. It
        carries its own CRC whatever the link's mode, so it vouches for itself as
@@ -5665,35 +5696,53 @@ export class Shimmer3RClient extends BaseShimmerClient {
   }
 
   /**
-   * The length of the status push at `buf[at]`, `[ACK][0x8A][0x71][status]` and
-   * the link CRC: `RESYNC` when `buf[at]` does not start one, `NEED_MORE` when
-   * the buffer ends before that can be told.
+   * The length of the status or battery message at `buf[at]`, behind the
+   * shared 0x8A prefix, and the link CRC: `RESYNC` when `buf[at]` does not
+   * start one, `NEED_MORE` when the buffer ends before that can be told. The
+   * firmware queues both into the same transmit ring as the packets, so while
+   * streaming they land between two of them.
    *
-   * The firmware sends it whenever docking, logging, streaming, the USB rail or
-   * the audio bits change, streaming or not, into the same transmit ring as the
-   * packets (`ShimBt_instreamStatusRespSend`, `Comms/shimmer_bt_uart.c`). The
-   * ACK is there only while the in-stream ACK prefix is on, which is the
-   * default. The CRC, when the link has one, covers every byte from the ACK.
+   * - **A status**, `[ACK][0x8A][0x71][status]`. GET_STATUS's reply, and the
+   *   push the firmware sends whenever docking, logging, streaming, the USB
+   *   rail or the audio bits change, streaming or not
+   *   (`ShimBt_instreamStatusRespSend`, `Comms/shimmer_bt_uart.c`). On a push
+   *   the ACK is there only while the in-stream ACK prefix is on, which is the
+   *   default. Its width is 1 or 2 bytes ({@link statusPayloadBytesFor}); until
+   *   the versions are read it is unknown, and nothing is taken.
+   * - **A battery reading**, `[ACK][0x8A][0x94][adc lo][adc hi][charger]`.
+   *   GET_VBATT's reply, and never sent unasked. `ShimBt_processCmd` stages
+   *   the command's ACK in front of every reply, whatever the in-stream ACK
+   *   prefix is set to, so one without it is not taken. Until this was taken
+   *   here, the parser resynced through it as junk, with the packet in front of
+   *   it, and a battery read while streaming timed out (DEV-1700).
    *
-   * With a CRC, the CRC tells, as for a bare ACK. With none, the push says
+   * The CRC, when the link has one, covers every byte from the ACK.
+   *
+   * With a CRC, the CRC tells, as for a bare ACK. With none, the message says
    * nothing for itself, so it is taken only where the byte after it starts a
    * data packet or another reply, and it never vouches for the packet in front
    * of it: that packet's end is still found by the timestamp test.
-   *
-   * The width is the status's, 1 or 2 bytes ({@link statusPayloadBytesFor});
-   * until the versions are read it is unknown, and nothing is taken.
    *
    * Run live on a Shimmer3R with DEV-99 firmware, over classic Bluetooth and
    * BLE with no CRC, a 1-byte and a 2-byte CRC: in every log, the push that
    * starts audio recording arrived between two packets about a second in, and
    * the one that ends it in the stop's tail.
+   *
+   * The battery reply has run on a Shimmer3R (LogAndStream v1.01.030,
+   * 51.2 Hz), a read 1 s into each stream over classic Bluetooth and BLE, with
+   * no CRC, a 1-byte and a 2-byte CRC, three reads in each: all 18 answered, in
+   * 8 to 120 ms, with no packet lost and no CRC failure (DEV-1700). Before,
+   * the same reads failed over classic Bluetooth in every CRC mode, and over
+   * BLE with a CRC, each losing the packet in front of the reply.
    */
-  private _streamStatusPushLength(buf: Uint8Array, at: number, acksBefore = 0): number {
+  private _streamInstreamReplyLength(buf: Uint8Array, at: number, acksBefore = 0): number {
     let i = at;
-    if (buf[i] === OPCODES.ACK_COMMAND_PROCESSED) {
-      /* An ACK that ends the buffer may yet start a push. Not while a stop's
-         ACK is due on a link with no CRC: it is taken as that ACK instead,
-         without waiting for the byte after it (_streamReplyLength). */
+    const acked = buf[i] === OPCODES.ACK_COMMAND_PROCESSED;
+    if (acked) {
+      /* An ACK that ends the buffer may yet start a status or a battery
+         reading. Not while a stop's ACK is due on a link with no CRC: it is
+         taken as that ACK instead, without waiting for the byte after it
+         (_streamReplyLength). */
       if (buf.length < i + 2) {
         return crcTrailerBytes(this._crcMode) === 0 && this._stopAckDue(acksBefore)
           ? RESYNC
@@ -5703,11 +5752,18 @@ export class Shimmer3RClient extends BaseShimmerClient {
     }
     if (buf[i] !== OPCODES.INSTREAM_CMD_RESPONSE) return RESYNC;
     if (buf.length < i + 2) return NEED_MORE;
-    if (buf[i + 1] !== OPCODES.STATUS_RESPONSE) return RESYNC;
-    const width = this._statusPayloadBytes;
-    if (width === null) return RESYNC;
+    let payload: number;
+    if (buf[i + 1] === OPCODES.STATUS_RESPONSE) {
+      const width = this._statusPayloadBytes;
+      if (width === null) return RESYNC;
+      payload = width;
+    } else if (buf[i + 1] === OPCODES.VBATT_RESPONSE && acked) {
+      payload = VBATT_PAYLOAD_BYTES;
+    } else {
+      return RESYNC;
+    }
     const trailer = crcTrailerBytes(this._crcMode);
-    const len = i - at + 2 + width + trailer;
+    const len = i - at + 2 + payload + trailer;
     if (buf.length < at + len) return NEED_MORE;
     if (trailer > 0) return verifyCrc(buf.subarray(at, at + len), this._crcMode) ? len : RESYNC;
     // At the end of a drained tail, the end of the transmission tells instead.
@@ -5727,11 +5783,21 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * {@link _streamReplyLength} measures it. The run ends at a stop's ACK, which
    * ends the stream: what follows it is the control plane's
    * ({@link _endStreamAtStopAck}), and {@link _repliesReachStopAck} says so.
+   *
+   * The commands written before the stop are answered first, so their ACKs
+   * are counted on the way to it. That is a bare ACK, and the ACK in front of
+   * a reply {@link _takeStreamReply} gives to a read: a battery reading, which
+   * is always GET_VBATT's, and while status reads are in flight, the first
+   * status for each, ACK prefix and all. Counting only bare ACKs left a stop
+   * sent behind a battery or status read unrecognised, so over a link with no
+   * CRC the packet in front waited for the drain's cap, and the read timed out
+   * first (DEV-1700).
    */
   private _streamRepliesLength(buf: Uint8Array, at: number): number {
     const bareAck = 1 + crcTrailerBytes(this._crcMode);
     let end = at;
     let acks = 0;
+    let statusReplies = 0;
     this._repliesReachStopAck = false;
     for (;;) {
       const n = this._streamReplyLength(buf, end, acks);
@@ -5743,6 +5809,18 @@ export class Shimmer3RClient extends BaseShimmerClient {
           return end + n - at;
         }
         acks++;
+      } else if (
+        buf[end] === OPCODES.ACK_COMMAND_PROCESSED &&
+        buf[end + 1] === OPCODES.INSTREAM_CMD_RESPONSE
+      ) {
+        if (buf[end + 2] === OPCODES.VBATT_RESPONSE) acks++;
+        else if (
+          buf[end + 2] === OPCODES.STATUS_RESPONSE &&
+          statusReplies < this._statusReadsInFlight
+        ) {
+          statusReplies++;
+          acks++;
+        }
       }
       end += n;
     }
@@ -5762,21 +5840,22 @@ export class Shimmer3RClient extends BaseShimmerClient {
        seen ahead of the samples it followed. The stream is placed by the
        fastest packet so far. */
     this._streamHold.release();
-    /* A status: the answer to a status read in flight, or else a push, whose
-       ACK prefix acknowledges no command. A push is reported as an idle one
-       is, and never counted against a command waiting for its ACK. */
     const msg = frame ? withoutLeadingAck(frame) : null;
-    if (
-      frame &&
-      msg &&
-      msg.length >= 2 &&
-      msg[0] === OPCODES.INSTREAM_CMD_RESPONSE &&
-      msg[1] === OPCODES.STATUS_RESPONSE
-    ) {
-      const status = frame.subarray(0, frame.length - crcTrailerBytes(this._crcMode));
-      if (this._statusReadsInFlight > 0) this._takeStreamStatusReply(status);
-      else this._maybeEmitDeviceStatus(status);
-      return;
+    if (frame && msg && msg.length >= 2 && msg[0] === OPCODES.INSTREAM_CMD_RESPONSE) {
+      const reply = frame.subarray(0, frame.length - crcTrailerBytes(this._crcMode));
+      /* A status: the answer to a status read in flight, or else a push, whose
+         ACK prefix acknowledges no command. A push is reported as an idle one
+         is, and never counted against a command waiting for its ACK. */
+      if (msg[1] === OPCODES.STATUS_RESPONSE) {
+        if (this._statusReadsInFlight > 0) this._takeStreamCommandReply(reply, 'Status');
+        else this._maybeEmitDeviceStatus(reply);
+        return;
+      }
+      // A battery reading, which is only ever GET_VBATT's answer (DEV-1700)
+      if (msg[1] === OPCODES.VBATT_RESPONSE) {
+        this._takeStreamCommandReply(reply, 'Battery');
+        return;
+      }
     }
     if (op === OPCODES.INSTREAM_CMD_RESPONSE) {
       if (frame) this._emitEventRecord(frame);
@@ -5811,42 +5890,66 @@ export class Shimmer3RClient extends BaseShimmerClient {
   }
 
   /**
-   * Hand a status found between stream packets to the {@link getStatus} in
-   * flight, as {@link _handleFramedChunk} hands over one that arrives in a
-   * notification of its own.
+   * Hand a reply found between stream packets to the read in flight, as
+   * {@link _handleFramedChunk} hands over one that arrives in a notification of
+   * its own: a status to {@link getStatus}, a battery reading to
+   * {@link getBattery}.
    *
-   * The firmware answers GET_STATUS with `[ACK][0x8A][0x71][status]`, staging
-   * the ACK at the front of the reply whatever the in-stream ACK prefix is set
-   * to (`ShimBt_processCmd`, `Comms/shimmer_bt_uart.c`). A push with the prefix
-   * on is the same bytes, so while a read is in flight the first status to land
-   * is taken as its answer, as it is over BLE. Before this, the stream parser
-   * gave every status to the push path, which drops one while a read is in
-   * flight because it is that read's answer, and nothing handed it to the read:
-   * over a byte stream, or with a link CRC on, a status read while streaming
-   * failed with "ACK timeout" although its reply had arrived (DEV-1698).
+   * The firmware answers GET_STATUS with `[ACK][0x8A][0x71][status]` and
+   * GET_VBATT with `[ACK][0x8A][0x94][adc lo][adc hi][charger]`, staging the
+   * ACK at the front of the reply whatever the in-stream ACK prefix is set to
+   * (`ShimBt_processCmd`, `Comms/shimmer_bt_uart.c`). A status push with the
+   * prefix on is the same bytes as a status reply, so while a status read is in
+   * flight the first status to land is taken as its answer, as it is over BLE.
+   * Before this, the stream parser gave every status to the push path, which
+   * drops one while a read is in flight because it is that read's answer, and
+   * nothing handed it to the read: over a byte stream, or with a link CRC on, a
+   * status read while streaming failed with "ACK timeout" although its reply
+   * had arrived (DEV-1698). A battery reading was not taken at all, and the
+   * read failed the same way (DEV-1700).
    *
    * An ACK in front, while a command waits for one, is the read's ACK, and the
-   * status behind it goes over as that ACK's remainder, synchronously, as
+   * reply behind it goes over as that ACK's remainder, synchronously, as
    * {@link _waitForAck} expects. Otherwise the read has had its ACK already, so
-   * the status goes to its {@link _waitForInstreamResponse}.
+   * the reply goes to its {@link _waitForInstreamResponse}. The ACK it had was
+   * then one owed to a command that does not wait for it ({@link toggleLed}
+   * while streaming), counted as the read's because the count is not a queue,
+   * so this ACK settles that command's. Left owing, it would make a stop's ACK
+   * look like that command's, and the stop would wait for its cap instead of
+   * ending at its ACK.
    *
-   * Run on a Shimmer3R (LogAndStream v1.01.030, 51.2 Hz) over classic
-   * Bluetooth and BLE, with no CRC, a 1-byte and a 2-byte CRC, three reads in
-   * each: every read answered, in 7 to 127 ms, with no packet lost.
+   * The status hand-over has run on a Shimmer3R (LogAndStream v1.01.030,
+   * 51.2 Hz) over classic Bluetooth and BLE, with no CRC, a 1-byte and a
+   * 2-byte CRC, three reads in each: every read answered, in 7 to 127 ms, with
+   * no packet lost (DEV-1698).
    *
-   * @param status the whole message, CRC stripped, ACK prefix or not
+   * The battery hand-over has run on the same unit, in the same modes, three
+   * reads in each: all 18 answered, in 8 to 120 ms. So has a stop sent as soon
+   * as a battery read's command had gone, in each mode, over both links: every
+   * read answered and every stop ended at its ACK, in 9 to 94 ms (DEV-1700).
+   *
+   * HARDWARE-VERIFY: settling an ACK owed to {@link toggleLed} has run
+   * against a scripted device only, in each CRC mode, over a byte stream.
+   *
+   * @param reply the whole message, CRC stripped, ACK prefix or not
+   * @param what for the log
    */
-  private _takeStreamStatusReply(status: Uint8Array): void {
-    let rsp = status;
-    if (status[0] === OPCODES.ACK_COMMAND_PROCESSED && this._expectingAck > 0) {
-      this._log('Status reply between stream packets (expected)');
-      this._expectingAck--;
-      rsp = status.slice(1);
-      this._lastAckRemainder = rsp;
-      this._emitTemp(new Uint8Array([OPCODES.ACK_COMMAND_PROCESSED]));
-      // Taken with the ACK, as a reply coalesced behind one always is
-      if (this._lastAckRemainder === null) return;
-      this._lastAckRemainder = null;
+  private _takeStreamCommandReply(reply: Uint8Array, what: string): void {
+    let rsp = reply;
+    if (reply[0] === OPCODES.ACK_COMMAND_PROCESSED) {
+      if (this._expectingAck > 0) {
+        this._log(`${what} reply between stream packets (expected)`);
+        this._expectingAck--;
+        rsp = reply.slice(1);
+        this._lastAckRemainder = rsp;
+        this._emitTemp(new Uint8Array([OPCODES.ACK_COMMAND_PROCESSED]));
+        // Taken with the ACK, as a reply coalesced behind one always is
+        if (this._lastAckRemainder === null) return;
+        this._lastAckRemainder = null;
+      } else if (this._streamUnclaimedAcks > 0) {
+        this._streamUnclaimedAcks--;
+        this._log(`${what} reply between stream packets, after its read had taken an earlier ACK`);
+      }
     }
     this._emitTemp(withoutLeadingAck(rsp));
   }
@@ -5918,8 +6021,10 @@ export class Shimmer3RClient extends BaseShimmerClient {
         buf[wireBytes] !== preamble
       ) {
         /* An event frame's own CRC vouches for it on any link, as a reply's
-           does on a CRC'd one. A status push has no CRC of its own, so it
-           vouches only on a CRC'd link (_streamStatusPushLength). */
+           does on a CRC'd one. A status or battery reading has no CRC of its
+           own, so it vouches only on a CRC'd link
+           (_streamInstreamReplyLength). A battery reading always has its ACK
+           in front, so it never starts 0x8A here. */
         const eventFrame =
           buf[wireBytes] === OPCODES.INSTREAM_CMD_RESPONSE &&
           buf[wireBytes + 1] !== OPCODES.STATUS_RESPONSE;
@@ -6863,6 +6968,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * dock UART carries, so this reuses {@link parseBatteryStatus} rather than
    * adding a second reading of the same bytes — including its voltage curve and
    * the percentage it declines to report when the reading is out of range.
+   *
+   * While streaming, the reply lands between two packets, and the stream
+   * parser hands it over (DEV-1700).
    */
   async getBattery(): Promise<WiredBatteryStatus> {
     if (!this._transport) throw new Error('Not connected (RX missing)');
@@ -6874,12 +6982,17 @@ export class Shimmer3RClient extends BaseShimmerClient {
     );
     const rsp =
       ackRemainder &&
-      ackRemainder.length >= 5 &&
+      ackRemainder.length >= 2 + VBATT_PAYLOAD_BYTES &&
       ackRemainder[0] === OPCODES.INSTREAM_CMD_RESPONSE &&
       ackRemainder[1] === OPCODES.VBATT_RESPONSE
         ? ackRemainder
-        : await this._waitForInstreamResponse(OPCODES.VBATT_RESPONSE, 3, 1500, link);
-    const batt = parseBatteryStatus(rsp.subarray(2, 5));
+        : await this._waitForInstreamResponse(
+            OPCODES.VBATT_RESPONSE,
+            VBATT_PAYLOAD_BYTES,
+            1500,
+            link,
+          );
+    const batt = parseBatteryStatus(rsp.subarray(2, 2 + VBATT_PAYLOAD_BYTES));
     const pct = batt.percentage === null ? 'n/a' : `${batt.percentage.toFixed(1)}%`;
     this._emitStatus(
       `Battery: ${batt.voltage.toFixed(3)} V (${pct}), charger ${batt.chargingStatus}`,
