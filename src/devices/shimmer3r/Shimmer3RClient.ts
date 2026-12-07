@@ -1856,8 +1856,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
     // While a stream is live every byte is schema-defined stream data, whose
     // length this protocol layer cannot know — hand it straight to the parser,
     // which accumulates and so is already fragmentation-proof. The parser also
-    // takes the bare ACKs and NACKs the firmware queues between packets
-    // (`_streamReplyLength`), though no reply with more in it.
+    // takes the bare ACKs and NACKs the firmware queues between packets, status
+    // replies and pushes, and event records (`_streamReplyLength`), though no
+    // other reply with more in it.
     if (this._streaming) {
       this._appendRx(chunk);
       this._parseStreamIfPossible();
@@ -5761,8 +5762,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
        seen ahead of the samples it followed. The stream is placed by the
        fastest packet so far. */
     this._streamHold.release();
-    /* A status push, whose ACK prefix acknowledges no command: reported as an
-       idle one is, and never counted against a command waiting for its ACK. */
+    /* A status: the answer to a status read in flight, or else a push, whose
+       ACK prefix acknowledges no command. A push is reported as an idle one
+       is, and never counted against a command waiting for its ACK. */
     const msg = frame ? withoutLeadingAck(frame) : null;
     if (
       frame &&
@@ -5771,8 +5773,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
       msg[0] === OPCODES.INSTREAM_CMD_RESPONSE &&
       msg[1] === OPCODES.STATUS_RESPONSE
     ) {
-      const trailer = crcTrailerBytes(this._crcMode);
-      this._maybeEmitDeviceStatus(frame.subarray(0, frame.length - trailer));
+      const status = frame.subarray(0, frame.length - crcTrailerBytes(this._crcMode));
+      if (this._statusReadsInFlight > 0) this._takeStreamStatusReply(status);
+      else this._maybeEmitDeviceStatus(status);
       return;
     }
     if (op === OPCODES.INSTREAM_CMD_RESPONSE) {
@@ -5805,6 +5808,47 @@ export class Shimmer3RClient extends BaseShimmerClient {
       return;
     }
     this._log('ACK between stream packets, with no command waiting for it; dropped');
+  }
+
+  /**
+   * Hand a status found between stream packets to the {@link getStatus} in
+   * flight, as {@link _handleFramedChunk} hands over one that arrives in a
+   * notification of its own.
+   *
+   * The firmware answers GET_STATUS with `[ACK][0x8A][0x71][status]`, staging
+   * the ACK at the front of the reply whatever the in-stream ACK prefix is set
+   * to (`ShimBt_processCmd`, `Comms/shimmer_bt_uart.c`). A push with the prefix
+   * on is the same bytes, so while a read is in flight the first status to land
+   * is taken as its answer, as it is over BLE. Before this, the stream parser
+   * gave every status to the push path, which drops one while a read is in
+   * flight because it is that read's answer, and nothing handed it to the read:
+   * over a byte stream, or with a link CRC on, a status read while streaming
+   * failed with "ACK timeout" although its reply had arrived (DEV-1698).
+   *
+   * An ACK in front, while a command waits for one, is the read's ACK, and the
+   * status behind it goes over as that ACK's remainder, synchronously, as
+   * {@link _waitForAck} expects. Otherwise the read has had its ACK already, so
+   * the status goes to its {@link _waitForInstreamResponse}.
+   *
+   * Run on a Shimmer3R (LogAndStream v1.01.030, 51.2 Hz) over classic
+   * Bluetooth and BLE, with no CRC, a 1-byte and a 2-byte CRC, three reads in
+   * each: every read answered, in 7 to 127 ms, with no packet lost.
+   *
+   * @param status the whole message, CRC stripped, ACK prefix or not
+   */
+  private _takeStreamStatusReply(status: Uint8Array): void {
+    let rsp = status;
+    if (status[0] === OPCODES.ACK_COMMAND_PROCESSED && this._expectingAck > 0) {
+      this._log('Status reply between stream packets (expected)');
+      this._expectingAck--;
+      rsp = status.slice(1);
+      this._lastAckRemainder = rsp;
+      this._emitTemp(new Uint8Array([OPCODES.ACK_COMMAND_PROCESSED]));
+      // Taken with the ACK, as a reply coalesced behind one always is
+      if (this._lastAckRemainder === null) return;
+      this._lastAckRemainder = null;
+    }
+    this._emitTemp(withoutLeadingAck(rsp));
   }
 
   private _parseBySchema(): void {
@@ -6492,10 +6536,11 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * cached once read, so this costs a round trip each once per link, and
    * nothing once the width is known.
    *
-   * Not while streaming. Both replies would have to get past the stream parser,
-   * and a status read there does without the width: over BLE its reply shares
-   * a notification with the ACK, and a byte stream hands every byte to the
-   * stream parser anyway.
+   * Not while streaming. Both replies would have to get past the stream parser.
+   * Over BLE with no CRC a status read there does without the width, since its
+   * reply shares a notification with the ACK. Elsewhere the stream parser
+   * needs it to find where the reply ends, and {@link getStatus} refuses
+   * without it.
    *
    * A read that fails leaves the width unknown, and its error is returned for
    * {@link getStatus} to decide what that costs. The next status read tries
@@ -6736,7 +6781,16 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * would reach {@link onDeviceStatus} as a push when the next command's
    * reply arrived. Over BLE without a CRC each reply arrives whole, so the
    * status is read anyway, and a one-byte answer is accepted because it may be
-   * complete. So it is while streaming, when the versions are not read.
+   * complete.
+   *
+   * While streaming the versions are not read, since their replies would have
+   * to get past the stream parser. The reply lands between two packets, and
+   * the stream parser hands it over. Over BLE without a CRC that works with the
+   * width unknown, as above. On a link that splits replies by length the
+   * parser needs the width to find where the reply ends, so there, if the
+   * versions were not read before the stream started, this rejects at once and
+   * sends nothing. Setting a link CRC reads them, so in practice that is a
+   * byte stream with no CRC.
    */
   async getStatus(): Promise<Shimmer3DeviceStatus> {
     if (!this._transport) throw new Error('Not connected (RX missing)');
@@ -6753,6 +6807,15 @@ export class Shimmer3RClient extends BaseShimmerClient {
         `Cannot read the status: reading the versions that set its length failed ` +
           `(${unlearnt.message}), and without them this link cannot tell where a status ` +
           `reply ends.`,
+      );
+    }
+    if (this._streaming && this._statusPayloadBytes === null && this._reframing) {
+      /* The reply would be lost to the stream parser, with the packet in
+       * front of it, and the read would time out (DEV-1698). */
+      throw new Error(
+        'Cannot read the status while streaming: the versions that set its length were not ' +
+          'read before the stream started, and without them this link cannot tell where a ' +
+          'status reply ends. Read them (readDeviceVersion, readFwVersion) before starting it.',
       );
     }
     // Claimed before the write, not after the ACK: the reply can arrive while
