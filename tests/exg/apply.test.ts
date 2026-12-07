@@ -108,6 +108,15 @@ describe('applyExgPreset — golden vectors (Java driver output + rate/clock cou
     expect([...r.exg2]).toEqual([2, 0xa0, 0x10, 0x40, 0x40, 0, 0, 0, 0xea, 1]);
   });
 
+  it('Three unipolar inputs @500 Hz reproduce the Java driver output', () => {
+    const r = applyExgPreset(freshInput(500, HW3), 'three-unipolar', '24bit');
+    // ShimmerObject.setExgThreeUnipolarInput (:7579): gain 4; chip 1's channels and chip 2's
+    // CH2 RLDIN to the negative input (7), chip 2's CH1 shorted (1); both chips enabled.
+    expect([...r.exg1]).toEqual([2, 0xa0, 0x10, 0x47, 0x47, 0x20, 0, 0, 2, 3]);
+    expect([...r.exg2]).toEqual([2, 0xa0, 0x10, 0x41, 0x47, 0, 0, 0, 2, 1]);
+    expect(exgResolutionFromSensors(r.enabledSensors)).toBe('24bit');
+  });
+
   it('on a Shimmer3 whose board is known, sets or clears the oscillator-clock bit as Java does', () => {
     // isSupportedExgChipClocksJoined: SR47 rev >= 4 joins the clocks, SR47-3 and other boards do not.
     const held = u8([2, 0xa8, 16, 0, 0, 0, 0, 0, 2, 1]);
@@ -214,7 +223,13 @@ describe('applyExgPreset — sensor conflicts (ShimmerDevice.sensorMapConflictCh
 });
 
 describe('applyExgPreset — idempotence + detection round-trip', () => {
-  const presets: ApplicableExgPreset[] = ['ecg', 'emg', 'test-signal', 'respiration'];
+  const presets: ApplicableExgPreset[] = [
+    'ecg',
+    'emg',
+    'test-signal',
+    'respiration',
+    'three-unipolar',
+  ];
   const resolutions: ExgResolution[] = ['16bit', '24bit'];
 
   for (const hw of [HW3, HW3R]) {

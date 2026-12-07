@@ -209,8 +209,26 @@ describe('detectExgPreset (tolerant, SensorEXG.java:2680-2763)', () => {
       ),
     ).toBe('respiration');
     expect(
+      detectExgPreset(
+        u8(EXG_PRESET_ARRAYS['three-unipolar'].exg1),
+        u8(EXG_PRESET_ARRAYS['three-unipolar'].exg2),
+      ),
+    ).toBe('three-unipolar');
+    expect(
       detectExgPreset(u8(EXG_PRESET_ARRAYS.custom.exg1), u8(EXG_PRESET_ARRAYS.custom.exg2)),
     ).toBe('custom');
+  });
+
+  // ShimmerObject.internalCheckExgModeAndUpdateSensorMap (:8398-8460) checks three
+  // unipolar inputs after the test signal and before custom, with both chips at one
+  // resolution (isEXGUsingDefaultThreeUnipolarConfiguration, :8329-8339). Before
+  // 0.5.43 this SDK called these banks 'custom'.
+  it('detects three unipolar inputs, with both chips at one resolution', () => {
+    const tu = EXG_PRESET_ARRAYS['three-unipolar'];
+    expect(detectExgPreset(u8(tu.exg1), u8(tu.exg2), es.both24)).toBe('three-unipolar');
+    expect(detectExgPreset(u8(tu.exg1), u8(tu.exg2), es.both16)).toBe('three-unipolar');
+    expect(detectExgPreset(u8(tu.exg1), u8(tu.exg2), es.chip1_24)).toBe('custom');
+    expect(detectExgPreset(u8(tu.exg1), u8(tu.exg2), es.none)).toBe('off');
   });
 
   it('respects the resolution gate when enabledSensors is supplied', () => {
@@ -309,6 +327,7 @@ describe('exgPresetLabel', () => {
   it('maps each preset to a display label', () => {
     expect(exgPresetLabel('ecg')).toBe('ECG');
     expect(exgPresetLabel('test-signal')).toBe('ExG Test Signal');
+    expect(exgPresetLabel('three-unipolar')).toBe('Three Unipolar Inputs');
     expect(exgPresetLabel('off')).toBe('Off');
   });
 });
