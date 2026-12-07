@@ -821,8 +821,9 @@ describe('decodeSdSession — multi-file continuation', () => {
     );
   });
 
-  it('rejects mismatched headers (MAC / rate / sensors / trial id)', () => {
-    const f0 = sessionFile(0, 0, 1);
+  it('refuses only a file whose header does not match the first, and keeps the rest (DEV-1693)', () => {
+    const f0 = sessionFile(0, 0, 2);
+    const f2 = sessionFile(2048, 2048, 1);
     const otherMac = buildFile(
       buildSdLogHeader({
         fwId: 2,
@@ -830,16 +831,23 @@ describe('decodeSdSession — multi-file continuation', () => {
         enabledSensors: enabled,
         mac: [1, 2, 3, 4, 5, 6],
       }),
-      buildPacket(0, 3, encodeValue('u16', 0)),
+      buildPacket(1024, 3, encodeValue('u16', 9)),
     );
-    expectCode(
-      () =>
-        decodeSdSession([
-          { name: '000', bytes: f0 },
-          { name: '001', bytes: otherMac },
-        ]),
-      'INCONSISTENT_SESSION',
-    );
+    const res = decodeSdSession([
+      { name: '000', bytes: f0 },
+      { name: '001', bytes: otherMac },
+      { name: '002', bytes: f2 },
+    ]);
+    // 000 and 002, not 001's record
+    expect(res.records.map((r) => r.values[0])).toHaveLength(3);
+    expect(res.refusedFiles).toEqual([
+      {
+        name: '001',
+        code: 'INCONSISTENT_SESSION',
+        reason: expect.stringMatching(/^its MAC address \(010203040506\) is not the first file's/i),
+      },
+    ]);
+    expect(res.header.warnings).toContainEqual(expect.stringMatching(/^File 001 refused: its MAC/));
 
     const otherSensors = buildFile(
       buildSdLogHeader({ fwId: 2, fwVersion: [0, 11, 5], enabledSensors: BM.GSR | BM.ACCEL_LN }),
@@ -850,14 +858,110 @@ describe('decodeSdSession — multi-file continuation', () => {
         ...encodeValue('u16', 0),
       ]),
     );
+    const res2 = decodeSdSession([
+      { name: '000', bytes: f0 },
+      { name: '001', bytes: otherSensors },
+    ]);
+    expect(res2.records).toHaveLength(2);
+    expect(res2.refusedFiles.map((r) => [r.name, r.reason])).toEqual([
+      ['001', "its enabled sensors (header bytes 3-7) are not the first file's"],
+    ]);
+
+    const otherRate = buildFile(
+      buildSdLogHeader({
+        fwId: 2,
+        fwVersion: [0, 11, 5],
+        enabledSensors: enabled,
+        samplingDivider: 320,
+      }),
+      buildPacket(0, 3, encodeValue('u16', 0)),
+    );
+    const res3 = decodeSdSession([
+      { name: '000', bytes: f0 },
+      { name: '001', bytes: otherRate },
+    ]);
+    expect(res3.refusedFiles.map((r) => r.reason)).toEqual([
+      expect.stringMatching(/^its sampling rate \(102\.4 Hz\) is not the first file's/),
+    ]);
+  });
+
+  it('refuses a file whose header cannot be read, and keeps the rest (DEV-1693)', () => {
+    const f0 = sessionFile(0, 0, 2);
+    const unreadable = new Uint8Array(sessionFile(1024, 1024, 1));
+    unreadable.set([0x00, 0x7f], 30); // no Shimmer's hardware version
+    const res = decodeSdSession([
+      { name: '000', bytes: f0 },
+      { name: '001', bytes: unreadable },
+    ]);
+    expect(res.records).toHaveLength(2);
+    expect(res.refusedFiles.map((r) => [r.name, r.code])).toEqual([['001', 'UNSUPPORTED_DEVICE']]);
+    expect(res.refusedFiles[0].reason).toMatch(/^its header cannot be read: /);
+  });
+
+  it('makes the first readable file the session’s first', () => {
+    const tooShort = new Uint8Array(39);
+    const f1 = sessionFile(0, 0, 2);
+    const res = decodeSdSession([
+      { name: '000', bytes: tooShort },
+      { name: '001', bytes: f1 },
+    ]);
+    expect(res.records).toHaveLength(2);
+    expect(res.refusedFiles.map((r) => [r.name, r.code])).toEqual([['000', 'TOO_SMALL']]);
+  });
+
+  it('leaves out an empty file without refusing it', () => {
+    const f0 = sessionFile(0, 0, 2);
+    const res = decodeSdSession([
+      { name: '000', bytes: f0 },
+      { name: '001', bytes: new Uint8Array(0) },
+    ]);
+    expect(res.records).toHaveLength(2);
+    expect(res.refusedFiles).toEqual([]);
+  });
+
+  it('throws the first file’s own error when no header can be read', () => {
     expectCode(
       () =>
         decodeSdSession([
-          { name: '000', bytes: f0 },
-          { name: '001', bytes: otherSensors },
+          { name: '000', bytes: new Uint8Array(39) },
+          { name: '001', bytes: new Uint8Array(20) },
         ]),
-      'INCONSISTENT_SESSION',
+      'TOO_SMALL',
     );
+  });
+
+  it('decodes a file whose divider is 0, its records placed by their own counter (DEV-1693)', () => {
+    const header = buildSdLogHeader({
+      fwId: 2,
+      fwVersion: [0, 11, 5],
+      enabledSensors: enabled,
+      samplingDivider: 0,
+      initialTimestampTicks: 100,
+    });
+    const file = buildFile(
+      header,
+      ...[0, 1, 2].map((i) => buildPacket(100 + i * 512, 3, encodeValue('u16', i))),
+    );
+    const res = decodeSdLogFile(file);
+    expect(res.header.samplingRateHz).toBe(Infinity);
+    const ticks = res.records.map((r) => Math.round((r.timestampMs / 1000) * SDLOG_CLOCK_FREQ));
+    expect(ticks).toEqual([100, 612, 1124]);
+    expect(res.records.map((r) => r.values[0])).toHaveLength(3);
+  });
+
+  it('decodes a file that enables no channels: timestamps only (DEV-1693)', () => {
+    const header = buildSdLogHeader({
+      fwId: 2,
+      fwVersion: [0, 11, 5],
+      enabledSensors: 0,
+      initialTimestampTicks: 100,
+    });
+    const file = buildFile(header, ...[0, 1, 2].map((i) => buildPacket(100 + i * 512, 3, [])));
+    const res = decodeSdLogFile(file);
+    expect(res.header.channels).toEqual([]);
+    const ticks = res.records.map((r) => Math.round((r.timestampMs / 1000) * SDLOG_CLOCK_FREQ));
+    expect(ticks).toEqual([100, 612, 1124]);
+    expect(res.records.every((r) => r.values.length === 0)).toBe(true);
   });
 
   it('rejects non-numeric dot-free names and empty inputs', () => {

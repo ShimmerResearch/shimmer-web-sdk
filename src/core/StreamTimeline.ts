@@ -249,8 +249,17 @@ export interface TimelineState {
    */
   anchorUncertaintyMs: number;
   /**
-   * Device-minus-host at the moment of anchoring, or `null` — including while
-   * the anchor is still waiting for its first sample.
+   * Device-minus-host, in milliseconds, as the clock read measured it: the
+   * device's real-world clock at the read, less the host clock at the midpoint
+   * of that exchange. The same figure for both clock-read sources, and it does
+   * not depend on which sample the anchor was bound to, so a packet's link
+   * delay does not enter it. `null` for a host anchor, which has no device
+   * clock to compare, and while the anchor is still waiting for its first
+   * sample or settling.
+   *
+   * Until 0.5.45 an aligned anchor (Shimmer3R) reported the bound sample's
+   * Unix time less its arrival time instead, which is smaller by that
+   * packet's delay on the link.
    */
   skewMs: number | null;
   /**
@@ -994,7 +1003,12 @@ export class StreamTimeline {
       uncertaintyMs:
         pending.uncertaintyMs + this._staleAnchorDriftMs(pending.kind, pending.hostMs, at),
       wrapMarginMs,
-      skewMs: unixMs - at,
+      /* The clock read's own offset, for both kinds (DEV-1693). For an
+         estimated anchor `unixMs - at` is this same figure, since `unixMs` is
+         the reading carried forward by the host's elapsed time. For an aligned
+         one `unixMs` is when the sample was taken and `at` when it arrived, so
+         `unixMs - at` would come out short by the packet's link delay. */
+      skewMs: Number(rwcTicks) / TICKS_PER_MS - pending.hostMs,
     };
   }
 

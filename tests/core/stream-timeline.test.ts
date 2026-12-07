@@ -492,6 +492,44 @@ describe('rwc-aligned anchoring (Shimmer3R)', () => {
     t.stamp(Number(rwcTicks % BigInt(MOD24)), hostMs);
     expect(t.state.skewMs).toBeCloseTo(1000, 0);
   });
+
+  // DEV-1693. The skew is the clock read's offset: the device's clock at the
+  // read less the host clock at the read's midpoint. Until 0.5.45 an aligned
+  // anchor reported the bound sample's Unix time less its arrival, which a
+  // packet's delay on the link made smaller by that delay.
+  it('keeps the skew at the read’s offset when the first sample arrives late', () => {
+    const hostMs = unixMs - 1000; // host a second behind the sensor
+    const low = Number(rwcTicks % BigInt(MOD24));
+    for (const delayMs of [0, 15, 40, 250]) {
+      // A sample taken at the read, arriving delayMs later.
+      const t = new StreamTimeline();
+      t.anchorToRwc(rwcTicks, hostMs, { aligned: true });
+      const s = t.stamp(low, hostMs + delayMs);
+      expect(s.unixMs, `delay ${delayMs}`).toBeCloseTo(unixMs, 3);
+      expect(t.state.skewMs, `delay ${delayMs}`).toBeCloseTo(1000, 6);
+    }
+    // A sample taken 100 ms after the read, arriving 40 ms after that.
+    const t = new StreamTimeline();
+    t.anchorToRwc(rwcTicks, hostMs, { aligned: true });
+    const later = Math.round(100 * TICKS_PER_MS);
+    t.stamp((low + later) % MOD24, hostMs + 140);
+    expect(t.state.skewMs).toBeCloseTo(1000, 6);
+  });
+
+  it('reports the same skew for an aligned and an estimated anchor on the same read', () => {
+    const hostMs = unixMs - 1000;
+    const low = Number(rwcTicks % BigInt(MOD24));
+    const aligned = new StreamTimeline();
+    aligned.anchorToRwc(rwcTicks, hostMs, { aligned: true });
+    aligned.stamp(low, hostMs + 40);
+    // Stamped with no arrival time, so the estimate binds at once rather than
+    // settling over its first half-second.
+    const estimated = new StreamTimeline();
+    estimated.anchorToRwc(rwcTicks, hostMs, { aligned: false });
+    estimated.stamp(12345);
+    expect(aligned.state.skewMs).toBeCloseTo(1000, 6);
+    expect(estimated.state.skewMs).toBeCloseTo(1000, 6);
+  });
 });
 
 describe('how much to trust an anchor', () => {

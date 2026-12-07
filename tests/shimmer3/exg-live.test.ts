@@ -133,6 +133,26 @@ describe('Shimmer3Client EXG live GET/SET', () => {
     expect(Array.from(sets[1])).toEqual([0x61, 1, 0, 10, ...EXG_PRESET_ARRAYS.ecg.exg2]);
   });
 
+  // DEV-1692: the 4.033 V reference needs a 5 V analog supply that no Shimmer
+  // board has (TI SBAS502C, section 8.3.6), so CONFIG2 bit 4 always goes out
+  // clear, as the Java driver's writeEXGConfiguration sends it.
+  it('writeExgConfig sends CONFIG2 bit 4 clear on both chips, whatever the banks hold', async () => {
+    const dev = exgDevice();
+    const { t, client } = await connected(dev);
+
+    const ecg1 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg1);
+    const ecg2 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg2);
+    ecg1[1] |= 0x10;
+    ecg2[1] |= 0x10;
+    await client.writeExgConfig(ecg1, ecg2);
+
+    const sets = t.writes.filter((w) => w.bytes[0] === SET_EXG).map((w) => w.bytes);
+    expect(Array.from(sets[0])).toEqual([0x61, 0, 0, 10, ...EXG_PRESET_ARRAYS.ecg.exg1]);
+    expect(Array.from(sets[1])).toEqual([0x61, 1, 0, 10, ...EXG_PRESET_ARRAYS.ecg.exg2]);
+    // The caller's banks are not changed in place.
+    expect(ecg1[1] & 0x10).toBe(0x10);
+  });
+
   it('writeExgConfig throws when the read-back does not match', async () => {
     const dev = exgDevice();
     dev.corruptChip = 0;

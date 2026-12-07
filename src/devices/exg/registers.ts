@@ -43,8 +43,17 @@ export const DATA_RATE_LABELS = [
   '4 kHz',
   '8 kHz',
 ] as const;
-/** REG2 voltage reference (ExGConfigBytesDetails.java:142-143). */
-export const VOLTAGE_REFERENCE_LABELS = ['2.42 V', '4.033 V'] as const;
+/**
+ * REG2 voltage reference: 2.42 V only. CONFIG2 bit 4 (VREF_4V) would select
+ * 4.033 V, but TI's ADS1292R datasheet SBAS502C allows that only with a 5 V
+ * analog supply (section 8.3.6 "Reference": "When using a 3-V analog supply,
+ * the internal reference must be set to 2.42 V"; the bit is in section
+ * 8.6.1.3, Table 19), and no Shimmer ExG board has one. So the field reads as
+ * 2.42 V whatever the bit holds, and every write clears the bit
+ * ({@link applyExgMustBeBits}); DEV-1692. The Java driver offered both
+ * (ExGConfigBytesDetails.java:142-143), as the SDK did until 0.5.45.
+ */
+export const VOLTAGE_REFERENCE_LABELS = ['2.42 V'] as const;
 /**
  * REG2 test-signal frequency (CONFIG2 bit 0, TEST_FREQ). Setting 1 is a 1 Hz
  * square wave, of amplitude ±(VREFP − VREFN)/2400 from INT_TEST: TI ADS1292R
@@ -270,6 +279,16 @@ const FIELDS = {
 type FieldName = keyof typeof FIELDS;
 
 /**
+ * Fields locked to one value whatever a bank or a caller holds: they read as
+ * that value and are written as it. `voltageReference` (CONFIG2 bit 4) is the
+ * one, at 0 = 2.42 V (DEV-1692; see {@link VOLTAGE_REFERENCE_LABELS}).
+ */
+const LOCKED_FIELDS: Partial<Record<FieldName, number>> = { voltageReference: 0 };
+
+/** CONFIG2 (register index 1) bit 4, VREF_4V: SBAS502C, section 8.6.1.3, Table 19. */
+const CONFIG2_VREF_4V = 0x10;
+
+/**
  * The stable name of a single ADS1292R register field (the keys of the internal
  * bit-layout table). Exported so the per-knob edit layer (./knobs.ts) can
  * address individual fields by name and reuse this module's bit-layout as the
@@ -292,9 +311,12 @@ export function readExgField(bank: Uint8Array, name: ExgFieldName): number {
  * ORs bits in). This is the primitive the per-knob edit layer builds on: it lets
  * a single knob change exactly its field and leave the rest of the populated
  * bank untouched. Does NOT re-apply the must-be bits — callers do that once
- * after all field writes (see ./knobs.ts).
+ * after all field writes (see ./knobs.ts). A locked field is written as its
+ * locked value whatever `value` is: `voltageReference` always clears CONFIG2
+ * bit 4 (DEV-1692).
  */
 export function setExgFieldPreserving(bank: Uint8Array, name: ExgFieldName, value: number): void {
+  value = LOCKED_FIELDS[name] ?? value;
   const f = FIELDS[name];
   const fieldMask = (f.mask << f.bitShift) & 0xff;
   bank[f.byteIndex] = ((bank[f.byteIndex] & ~fieldMask) | ((value & f.mask) << f.bitShift)) & 0xff;
@@ -399,6 +421,8 @@ export interface DecodedExgRegisters {
 // --------------------------------------------------------------------------
 
 function readField(bank: Uint8Array, name: FieldName): number {
+  const locked = LOCKED_FIELDS[name];
+  if (locked !== undefined) return locked;
   const f = FIELDS[name];
   return (bank[f.byteIndex] >> f.bitShift) & f.mask;
 }
@@ -540,16 +564,29 @@ export function decodeExgRegisters(bank: Uint8Array): DecodedExgRegisters {
 const BIT = (n: number): number => 1 << n;
 
 /**
- * Force the ADS1292R "must-be" bits listed in the datasheet, exactly as
- * ExGConfigBytesDetails.setExgByteArrayConstants (ExGConfigBytesDetails.java:507-525).
- * Mutates and returns the array.
+ * Clear CONFIG2 bit 4 (VREF_4V) in a 10-byte bank, in place, so the chip runs
+ * at the 2.42 V reference (DEV-1692; see {@link VOLTAGE_REFERENCE_LABELS}).
+ * Every bank this SDK writes, to a unit or to InfoMem, goes through it.
+ */
+export function clearExgVref4V(bank: Uint8Array): Uint8Array {
+  bank[1] &= ~CONFIG2_VREF_4V & 0xff;
+  return bank;
+}
+
+/**
+ * Force the ADS1292R "must-be" bits listed in the datasheet, as
+ * ExGConfigBytesDetails.setExgByteArrayConstants (ExGConfigBytesDetails.java:507-525),
+ * and clear CONFIG2 bit 4 (VREF_4V), as the Java driver's version is to under
+ * DEV-1692. Mutates and returns the array.
  */
 export function applyExgMustBeBits(bank: Uint8Array): Uint8Array {
   // CONFIG1 (0x00): reserved bits 3-6 cleared.
   bank[0] &= ~(BIT(6) | BIT(5) | BIT(4) | BIT(3)) & 0xff;
-  // CONFIG2 (0x80): bit7 must be 1, bit2 must be 0.
+  // CONFIG2 (0x80): bit7 must be 1, bit2 must be 0, and bit4 (VREF_4V) 0: the
+  // 4.033 V reference needs a 5 V analog supply (SBAS502C, section 8.3.6).
   bank[1] |= BIT(7);
   bank[1] &= ~BIT(2) & 0xff;
+  clearExgVref4V(bank);
   // LOFF (0x10): bit4 must be 1, bit1 must be 0.
   bank[2] |= BIT(4);
   bank[2] &= ~BIT(1) & 0xff;
@@ -566,6 +603,7 @@ export function applyExgMustBeBits(bank: Uint8Array): Uint8Array {
 }
 
 function writeField(bank: Uint8Array, name: FieldName, value: number): void {
+  value = LOCKED_FIELDS[name] ?? value;
   const f = FIELDS[name];
   bank[f.byteIndex] |= (value & f.mask) << f.bitShift;
 }

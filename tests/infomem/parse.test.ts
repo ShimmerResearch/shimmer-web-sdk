@@ -167,12 +167,45 @@ describe('parseInfoMem — round-trip parse(generate(parse(x))) == parse(x)', ()
 
   for (const [name, ctx] of Object.entries(CTX)) {
     it(`holds for ${name}`, () => {
-      const first = parseInfoMem(buildModern(), ctx);
+      const img = buildModern();
+      img[21] &= ~0x10; // CONFIG2 bit 4 clear: generate clears it (DEV-1692)
+      const first = parseInfoMem(img, ctx);
       // Regenerate WITHOUT device-write finalization so MAC is preserved.
       const regen = generateInfoMem(first, ctx, { base: first.raw });
       const second = parseInfoMem(regen, ctx);
       expect(compareFields(second)).toEqual(compareFields(first));
       expect(second.macAddress).toBe(first.macAddress);
+    });
+  }
+});
+
+// DEV-1692. CONFIG2 bit 4 (VREF_4V) selects the ADS1292R's 4.033 V reference,
+// which needs a 5 V analog supply that no Shimmer board has (TI SBAS502C,
+// section 8.3.6). A unit or file written before the firmware cleared the bit may
+// still hold it; the image generated from it holds it on neither chip.
+describe('generateInfoMem — the ExG reference stays at 2.42 V', () => {
+  for (const [name, ctx] of Object.entries(CTX)) {
+    it(`clears CONFIG2 bit 4 on both chips and changes nothing else, for ${name}`, () => {
+      const img = buildModern();
+      img[11] |= 0x10;
+      img[21] |= 0x10;
+      const cfg = parseInfoMem(img, ctx);
+      // Parsing keeps the bank as the unit holds it…
+      expect(cfg.exg1[1] & 0x10).toBe(0x10);
+      expect(cfg.exg2[1] & 0x10).toBe(0x10);
+      for (const forDeviceWrite of [false, true]) {
+        const out = generateInfoMem(cfg, ctx, { base: cfg.raw, forDeviceWrite });
+        // …and the generated image clears the bit on both chips…
+        expect(out[11], `chip 1, forDeviceWrite ${forDeviceWrite}`).toBe(img[11] & ~0x10);
+        expect(out[21], `chip 2, forDeviceWrite ${forDeviceWrite}`).toBe(img[21] & ~0x10);
+        // …and leaves the rest of both banks as they were.
+        for (let i = 10; i < 30; i++) {
+          if (i === 11 || i === 21) continue;
+          expect(out[i], `byte ${i}`).toBe(img[i]);
+        }
+      }
+      // The caller's banks are not changed in place.
+      expect(cfg.exg1[1] & 0x10).toBe(0x10);
     });
   }
 });

@@ -329,9 +329,9 @@ describe('a byte-stream link left quiet: the keep-alive', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(s.state.writes).toHaveLength(atStart);
 
-    // This stream sent nothing for a minute, so the stop is answered late, and
-    // the link is quiet from that answer on
-    await within(s.client.stopStreaming(), 1000);
+    // This stream sent nothing for a minute, so the stop is answered late; it
+    // ends at that answer, its ACK, and the link is quiet from then on
+    await within(s.client.stopStreaming(), WAKE_LATENCY_MS + 500);
     await vi.advanceTimersByTimeAsync(WAKE_LATENCY_MS + IDLE_MS + 500);
     expect(s.ops().at(-1)).toBe(OPCODES.GET_STATUS_COMMAND);
   });

@@ -381,7 +381,9 @@ describe('Shimmer3Client disconnect', () => {
 // were mis-framed: a 0xFE sample byte fabricated "NACK received" and a 0x02
 // sample byte framed a bogus INQUIRY_RESPONSE that swallowed real ACKs
 // ("ACK timeout"). The fix keeps the stream parser active while draining to RX
-// quiescence before re-enabling the control plane.
+// quiescence before re-enabling the control plane. Since 0.5.45 a stop ends at
+// its ACK, taken at a packet boundary (DEV-1693, stop-ack.test.ts); the stray
+// bytes here leave no boundary to take it at, so each stop ends at its 3 s cap.
 
 /** 10-byte gyro frame [0x00 preamble][u24 ts][i16 x][i16 y][i16 z]. */
 function gyroFrame(ts: number, x: number, y: number, z: number): number[] {
@@ -470,7 +472,7 @@ describe('Shimmer3Client post-STOP residual drain', () => {
 
     expect(statuses.some((m) => /NACK/i.test(m))).toBe(false);
     expect(statuses.some((m) => /timeout/i.test(m))).toBe(false);
-  }, 10000);
+  }, 15000); // two stops at their 3 s cap
 
   it('gates INQUIRY_RESPONSE framing: a stray 0x02 with no inquiry awaited never swallows a real ACK', async () => {
     const { t, client } = await connected(); // not streaming, no inquiry pending

@@ -57,6 +57,13 @@ export interface SdLogHeader {
   hardwareVersion: number;
   firmwareId: number;
   firmwareVersion: { major: number; minor: number; internal: number };
+  /**
+   * 32768 / the sampling divider (header bytes 0-1). `Infinity` for a divider
+   * of 0, as the Java driver's ShimmerSDLog reads it: the records are still
+   * read, with no reorder window for the timestamp unwrap and no gyro
+   * on-the-fly window, and the header's {@link warnings} say so. Until 0.5.45
+   * such a file was refused.
+   */
   samplingRateHz: number;
   macAddress: string;
   /** 40-bit enabled-sensors value (header bytes 3-7, after firmware-specific masking). */
@@ -101,7 +108,11 @@ export interface SdLogHeader {
    * strips it transparently.
    */
   packetSizeBytes: number;
-  /** Decoded channel list, in on-disk packet order (timestamp excluded). */
+  /**
+   * Decoded channel list, in on-disk packet order (timestamp excluded). Empty
+   * for a header that enables no channels: its records carry a timestamp only,
+   * with an empty `values`. Until 0.5.45 such a file was refused.
+   */
   channels: SdLogChannel[];
   // ------- Additions beyond the frozen core API (documented extras) -------
   /** Raw calibration blocks from the header, kept for future calibrated decoding. */

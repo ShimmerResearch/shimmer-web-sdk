@@ -172,6 +172,43 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **The ExG reference is 2.42 V, whatever CONFIG2 bit 4 says** (DEV-1692).
+  - **Why:** CONFIG2 bit 4 (`VREF_4V`) selects the ADS1292R's 4.033 V reference, but TI's datasheet allows it only with a 5 V analog supply (SBAS502C section 8.3.6, "Reference"; the bit is in section 8.6.1.3, Table 19), and no Shimmer ExG board has one. This SDK offered the bit and calibrated a bank that held it at 4.033 V, a reference the chip cannot produce on these boards.
+  - **Reading:** `EXG_VREF_VOLTS` is now the number 2.42, where it was the pair `[2.42, 4.033]`. Every ExG conversion uses it whatever the bank holds: streams on both clients, the SD decoder and `summariseExgCalibration`. `decodeExgRegisters` and `readExgField` read the voltage reference as 0, and `VOLTAGE_REFERENCE_LABELS` is `['2.42 V']`.
+  - **Writing:** every bank this SDK writes has bit 4 clear, and the rest of the bank is unchanged. That covers `writeExgConfig` and `applyExgPresetLive` on `Shimmer3Client` and `Shimmer3RClient` (the read-back compares against the cleared bank), `generateInfoMem`, `writeInfoMemFieldValue` for an ExG bank, `setExgFieldPreserving` and `applyExgMustBeBits`. A raw InfoMem byte write is not touched.
+  - **This changes the output:**
+    - A unit or SD file whose bank holds bit 4 has its ExG channels in millivolts at 2.42 V, 0.6 of what they were.
+    - A host that shows the reference shows 2.42 V for such a bank, and offers no 4.033 V.
+    - Writing a configuration back to such a unit clears the bit on it.
+  - **`shimmer-host-core`** gets the same bit-clear in its DEV-1694 change. The firmware and the Java driver get it under DEV-1692.
+  - Version 0.5.45.
+
+- **A Shimmer3R's `skewMs` is the clock read's own offset** (DEV-1693). `timelineState.skewMs` is now the device's real-world clock at the clock read less the host clock at the midpoint of that exchange, for both clock-read anchors. An aligned anchor (`rwc-aligned`, a Shimmer3R) reported the bound sample's Unix time less its arrival time instead, which leaves out that packet's delay on the link.
+  - **This changes the output:** a host that shows `skewMs` for a Shimmer3R stream shows it larger by the bound packet's link delay. `Timestamp_Unix` and the anchor are unchanged, and so is `skewMs` for a Shimmer3 (`rwc-estimated`), where the two figures were already the same.
+  - **`shimmer-host-core` needs nothing:** its timeline state carries no skew figure.
+  - Version 0.5.45.
+
+- **A stop ends at the stop's own ACK, on both clients** (DEV-1693). `stopStreaming()` on `Shimmer3Client` and `Shimmer3RClient`, and `Shimmer3RClient.stopStreamingAndLogging()`, used to keep parsing the stream until the link had been quiet for 300 ms, with a 3 s cap. It now ends when the stream parser finds the stop's ACK at a packet boundary, and resolves then.
+  - **Which ACK is the stop's:** a lone 0xFF at a packet boundary while the stop's ACK is awaited. 0xFF followed by 0x8A is a reply (a status push), not the ACK. On a Shimmer3R link with a CRC, the ACK's own CRC marks it. On `Shimmer3RClient`, ACKs owed to commands sent while streaming without waiting (`toggleLed`) are claimed first, so the stop does not take one of theirs. An ACK sent before any packet ends the stop too.
+  - **After the ACK:** what follows it goes to the control plane, so a status push that closes a log reaches `onDeviceStatus` as before, in the same read as the ACK or a later one.
+  - **The cap stays as the fallback:** with no ACK found within 3 s (`STOP_DRAIN_MAX_MS`, `STOP_ACK_MAX_MS`), the stream ends then, as the quiet tail used to.
+  - **This changes the output:**
+    - A stop resolves as soon as its ACK is in, rather than 300 ms after the last byte.
+    - A stop whose ACK is lost, withheld, or follows a NACK or stray bytes that break the packet boundary now takes 3 s, where it took about 300 ms after the link went quiet.
+    - A Shimmer3 stream keeps the last packet before the ACK, which the stop used to discard with the rest of the tail.
+  - **Limits:** a status push split so that its leading 0xFF ends a read is taken for the stop's ACK. The push still reaches `onDeviceStatus` through the control plane, and the real ACK then arrives as a stray. A push that arrives in a later read than the ACK, and a reply to a `GET_STATUS` sent straight after the stop, are byte for byte the same.
+  - **Not yet run on a unit.** The new code carries a `HARDWARE-VERIFY:` marker. A bench run on a Shimmer3 and a Shimmer3R, over classic Bluetooth and BLE, is owed before release.
+  - **`shimmer-host-core` needs nothing:** it already does this.
+  - Version 0.5.45.
+
+- **SD logs: a divider of 0 and a header with no channels are read, and only the odd file in a session is refused** (DEV-1693).
+  - **A sampling divider of 0** is read as an infinite rate (`samplingRateHz` is `Infinity`), as the Java driver's `ShimmerSDLog` reads it, and `header.warnings` says so. The records are still read, and no reorder window or gyro on-the-fly window is sized from the rate.
+  - **A header that enables no channels** is read: each record is a timestamp alone, and `channels` is empty.
+  - **A session** (`decodeSdSession`) refuses only a file that does not match the first file it read (MAC address, sampling rate, enabled sensors in header bytes 3-7, trial ID, or channels) or whose header cannot be read. That file is left out, listed in the new `SdLogDecodeResult.refusedFiles` (`SdLogRefusedFile`: name, code, reason), and named in `header.warnings`. An empty file is left out without a word. The session is refused only when no file can be read. `decodeSdLogFile` returns an empty `refusedFiles`.
+  - **This changes the output:** each of these was refused with `BAD_HEADER` or `INCONSISTENT_SESSION`, the whole session for one odd file, and now decodes.
+  - **`shimmer-host-core` needs nothing:** it already does this.
+  - Version 0.5.45.
+
 - **The bridge amplifier and the alternative accel and mag are offered where the Java driver offers them** (DEV-1690).
   - **The bridge amplifier on a Shimmer3R:** offered with an SR49 from revision 3, as the Java driver lists it (`Configuration.java` `listOfCompatibleVersionInfoBrAmp`, `svoShimmer3RBrAmpUnifiedLogAndStream`). It was refused on every Shimmer3R, on the belief that the Shimmer3R firmware has no such channel. It has: it reads the SR49's two lines from its ADS7028 and streams them as STRAIN_HIGH/STRAIN_LOW (0x27/0x28), a right-aligned 12-bit value in two little-endian bytes, as a Shimmer3 does (shimmer3r-firmware `Core/Src/spi.c`). The Java driver calibrates them the same on both.
     - `sensorAvailability('SENSOR_BRIDGE_AMP', …)` offers it on a Shimmer3R with an SR49, and refuses an SR8 there. With the board's revision given (below), it refuses an SR49 before revision 3.

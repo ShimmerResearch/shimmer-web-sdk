@@ -279,3 +279,26 @@ describe('applyExgPreset — input validation', () => {
     ).toThrow(RangeError);
   });
 });
+
+// DEV-1692. The ADS1292R's 4.033 V reference (CONFIG2 bit 4) needs a 5 V
+// analog supply that no Shimmer board has (TI SBAS502C, section 8.3.6), so a
+// preset leaves the bit clear on both chips, whatever the unit's banks held.
+describe('applyExgPreset keeps the ExG reference at 2.42 V (DEV-1692)', () => {
+  const presets: ApplicableExgPreset[] = [
+    'ecg',
+    'emg',
+    'test-signal',
+    'respiration',
+    'three-unipolar',
+  ];
+  it.each(presets)('%s clears CONFIG2 bit 4 on both chips', (preset) => {
+    for (const hardwareVersion of [HW3, HW3R, undefined]) {
+      const input = freshInput(512, hardwareVersion);
+      input.exg1.fill(0xff);
+      input.exg2.fill(0xff);
+      const out = applyExgPreset(input, preset, '24bit');
+      expect(out.exg1[1] & 0x10, `chip 1, hw ${hardwareVersion}`).toBe(0);
+      expect(out.exg2[1] & 0x10, `chip 2, hw ${hardwareVersion}`).toBe(0);
+    }
+  });
+});

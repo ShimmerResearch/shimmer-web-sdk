@@ -27,6 +27,7 @@
 import type { InfoMemContext, InfoMemDeviceConfig } from './types.js';
 import { parseInfoMem } from './parse.js';
 import { samplingRateToDivisor } from '../shimmer3/samplingRate.js';
+import { clearExgVref4V } from '../exg/registers.js';
 import {
   BIT_SHIFT,
   COMPOSITE_MSB_SHIFT,
@@ -151,7 +152,8 @@ function writeModelledFields(
     config.expPowerEnabled ? 1 : 0,
   );
 
-  // EXG register banks (10 bytes each).
+  // EXG register banks (10 bytes each), with CONFIG2 bit 4 clear on both
+  // chips: the reference is 2.42 V (DEV-1692, exgBank).
   setBytes(out, layout.idxExg1, exgBank(config.exg1));
   setBytes(out, layout.idxExg2, exgBank(config.exg2));
 
@@ -506,11 +508,17 @@ export function compareInfoMemExcluding(
   return true;
 }
 
+/**
+ * A copy of `bank` at exactly {@link EXG_BANK_LENGTH} bytes, with CONFIG2 bit
+ * 4 (VREF_4V) cleared: the ADS1292R's 4.033 V reference needs a 5 V analog
+ * supply that no Shimmer board has (TI SBAS502C, section 8.3.6), so a bank
+ * parsed from a unit or file that held the bit is written back at 2.42 V
+ * (DEV-1692), as the firmware is to as well.
+ */
 function exgBank(bank: Uint8Array): Uint8Array {
-  if (bank.length === EXG_BANK_LENGTH) return bank;
   const b = new Uint8Array(EXG_BANK_LENGTH);
   b.set(bank.subarray(0, EXG_BANK_LENGTH), 0);
-  return b;
+  return clearExgVref4V(b);
 }
 
 function derivedByte(value: bigint, shift: bigint): number {

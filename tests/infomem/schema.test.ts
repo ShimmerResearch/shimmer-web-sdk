@@ -443,13 +443,31 @@ describe('readInfoMemFieldValue / writeInfoMemFieldValue', () => {
   it('editing ExG bank 1 leaves bank 2 and the neighbouring bytes untouched', () => {
     const img = fullFieldInfoMem();
     const bytes = new Uint8Array(img);
-    writeInfoMemFieldValue(bytes, field('exg1'), layout, new Uint8Array(10).fill(0x5c));
+    // 0x4c: CONFIG2 bit 4 clear, since a write clears it (DEV-1692; tested below).
+    writeInfoMemFieldValue(bytes, field('exg1'), layout, new Uint8Array(10).fill(0x4c));
     // The bank itself changed…
-    expect(Array.from(bytes.subarray(10, 20))).toEqual(Array(10).fill(0x5c));
+    expect(Array.from(bytes.subarray(10, 20))).toEqual(Array(10).fill(0x4c));
     // …and nothing on either side of it did: ConfigSetupByte3 below (byte 9),
     // ExG bank 2 above (bytes 20-29) and the baud rate after it (byte 30).
     expect(Array.from(bytes.subarray(0, 10))).toEqual(Array.from(img.subarray(0, 10)));
     expect(Array.from(bytes.subarray(20, 31))).toEqual(Array.from(img.subarray(20, 31)));
+  });
+
+  // DEV-1692: the 4.033 V reference needs a 5 V analog supply that no Shimmer
+  // board has (TI SBAS502C, section 8.3.6), so neither ExG bank is written with
+  // CONFIG2 bit 4 set, here or by generateInfoMem.
+  it('writes an ExG bank with CONFIG2 bit 4 clear, and every other bit as given', () => {
+    for (const key of ['exg1', 'exg2']) {
+      const bytes = new Uint8Array(INFOMEM_SIZE);
+      const given = new Uint8Array(10).fill(0xff);
+      writeInfoMemFieldValue(bytes, field(key), layout, given);
+      const at = key === 'exg1' ? 10 : 20;
+      expect(bytes[at + 1], key).toBe(0xef);
+      for (let i = 0; i < 10; i++)
+        if (i !== 1) expect(bytes[at + i], `${key} byte ${i}`).toBe(0xff);
+      // The caller's bank is not changed in place.
+      expect(given[1]).toBe(0xff);
+    }
   });
 
   it('a bit write preserves the other bits of its byte', () => {
