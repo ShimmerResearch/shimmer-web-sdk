@@ -14,6 +14,10 @@ import { LoopbackTransport } from '../../src/core/transport/LoopbackTransport.js
 // accident: the ACK takes tens of ms, by which time a host that asked for
 // something straight after the stop has long since written it. Delivering it
 // on a timer instead would make the race a flake.
+//
+// Since 0.5.45 the stop ends at its own ACK, found among the last packets
+// (DEV-1693). Withheld as it is here, no ACK comes, so each stop ends at its
+// 3 s cap instead, and the ACK lands on the next command as before.
 
 const ACK = OPCODES.ACK_COMMAND_PROCESSED; // 0xFF
 const INSTREAM = OPCODES.INSTREAM_CMD_RESPONSE; // 0x8A

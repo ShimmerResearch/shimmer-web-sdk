@@ -415,8 +415,13 @@ describe('reference electrodes by ExG mode (DEV-1635)', () => {
 // one the must-be rule forces on or clears, so keeping the other bits and
 // re-applying the must-be bits is the same thing. This pins that, from banks
 // full of stray bits.
+//
+// DEV-1692: CONFIG2 bit 4 (VREF_4V) is no longer kept, since the 4.033 V
+// reference needs a 5 V analog supply that no Shimmer board has (TI SBAS502C,
+// section 8.3.6). KEPT[1] was 0x7b. The Java driver clears the bit too, and
+// shimmer-host-core does from DEV-1694.
 describe('a knob edit leaves the banks it touches as the driver regenerates them', () => {
-  const KEPT = [0x87, 0x7b, 0xed, 0xff, 0xff, 0xff, 0x3f, 0x40, 0xfd, 0x86];
+  const KEPT = [0x87, 0x6b, 0xed, 0xff, 0xff, 0xff, 0x3f, 0x40, 0xfd, 0x86];
   const MUST_BE_ON = [0x00, 0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x01];
   const regenerated = (bank: Uint8Array): number[] =>
     Array.from(bank, (r, i) => (r & KEPT[i]) | MUST_BE_ON[i]);

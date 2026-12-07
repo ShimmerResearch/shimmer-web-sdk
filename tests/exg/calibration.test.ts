@@ -17,15 +17,21 @@ const withGain = (channel: 1 | 2, setting: number): Uint8Array => {
   return b;
 };
 
+/**
+ * A bank holding CONFIG2 bit 4 (VREF_4V), as a unit or SD file written before
+ * the firmware cleared it may. Set on the raw byte: the codec never writes it.
+ */
 const with4V = (): Uint8Array => {
   const b = bank();
-  setExgFieldPreserving(b, 'voltageReference', 1);
+  b[1] |= 0x10;
   return b;
 };
 
 describe('ExG millivolt conversion', () => {
-  it('states the two reference voltages the chip offers', () => {
-    expect(EXG_VREF_VOLTS).toEqual([2.42, 4.033]);
+  // DEV-1692. The 4.033 V reference needs a 5 V analog supply (TI SBAS502C,
+  // section 8.3.6) that no Shimmer ExG board has.
+  it('states the one reference voltage a Shimmer board uses', () => {
+    expect(EXG_VREF_VOLTS).toBe(2.42);
   });
 
   it('converts 24-bit samples at the default gain and reference', () => {
@@ -61,13 +67,19 @@ describe('ExG millivolt conversion', () => {
     expect(calibrateExgSample(8388607, b, 2, '24bit')).toBeCloseTo(2420 / 6, 6);
   });
 
-  it('honours the 4.033 V reference selection', () => {
-    // Reference alone, gain still 6: full scale doubles from 403.3 to 672.2 mV.
-    expect(calibrateExgSample(1e6, with4V(), 1, '24bit')).toBeCloseTo(80.1285203, 6);
-    // And with gain 12 as well, the pair the plan's vector used.
+  it('calibrates a bank holding the 4.033 V bit at 2.42 V (DEV-1692)', () => {
+    // Until 0.5.45 these read 80.1285203 and 40.0642602, at 4.033 V.
+    expect(calibrateExgSample(1e6, with4V(), 1, '24bit')).toBeCloseTo(48.0810859, 6);
+    expect(calibrateExgSample(1e6, with4V(), 2, '24bit')).toBeCloseTo(48.0810859, 6);
+    expect(calibrateExgSample(32767, with4V(), 1, '16bit')).toBeCloseTo(201.6666667, 6);
     const b = with4V();
     setExgFieldPreserving(b, 'ch1Gain', 6); // setting 6 = gain 12
-    expect(calibrateExgSample(1e6, b, 1, '24bit')).toBeCloseTo(40.0642602, 6);
+    expect(calibrateExgSample(1e6, b, 1, '24bit')).toBeCloseTo(24.040543, 6);
+    for (const resolution of ['24bit', '16bit'] as const) {
+      expect(exgChannelMillivoltFactor(with4V(), 1, resolution)).toBe(
+        exgChannelMillivoltFactor(bank(), 1, resolution),
+      );
+    }
   });
 
   it('assumes the chip defaults when the bank has not been read', () => {
@@ -120,14 +132,15 @@ describe('summariseExgCalibration', () => {
       gainCh1: 6,
       gainCh2: 8,
     });
-    expect(summariseExgCalibration(with4V()).vrefVolts).toBe(4.033);
+    // A bank holding the 4.033 V bit reports 2.42 V, the reference it is calibrated at (DEV-1692).
+    expect(summariseExgCalibration(with4V()).vrefVolts).toBe(2.42);
   });
 
   it('summarises both chips, and defaults for an unread pair', () => {
     const banks = { exg1: withGain(1, 6), exg2: with4V() };
     expect(summariseExgBanks(banks)).toEqual({
       chip1: { vrefVolts: 2.42, gainCh1: 12, gainCh2: 6 },
-      chip2: { vrefVolts: 4.033, gainCh1: 6, gainCh2: 6 },
+      chip2: { vrefVolts: 2.42, gainCh1: 6, gainCh2: 6 },
     });
     expect(summariseExgBanks(null)).toEqual({
       chip1: { vrefVolts: 2.42, gainCh1: 6, gainCh2: 6 },

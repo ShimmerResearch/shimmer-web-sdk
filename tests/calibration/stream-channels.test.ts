@@ -219,14 +219,16 @@ describe('calibrateStreamFrame — values and units', () => {
     expect(f.unit).toBe('no_units');
   });
 
-  it('reads the ExG gain and reference out of the banks it is given', () => {
+  it('reads the ExG gain out of the banks it is given, and keeps the reference at 2.42 V', () => {
     // Bank byte 3 bits 4-6 = ch1 gain setting; 6 is gain 12. Bank byte 1 bit 4
-    // = the 4.033 V reference.
+    // would select the 4.033 V reference, which no Shimmer board can use, so it
+    // is calibrated at 2.42 V (DEV-1692): 2420 / 12 / (2^23 - 1) per count.
+    // Until 0.5.45 this read 40.0642602, at 4.033 V.
     const exg1 = new Uint8Array(10);
     exg1[3] = 6 << 4;
     exg1[1] = 1 << 4;
     const f = one('Exg1_CH1_24Bit', 1e6, { exg: { exg1, exg2: new Uint8Array(10) } });
-    expect(f.value).toBeCloseTo(40.0642602, 6);
+    expect(f.value).toBeCloseTo(24.040543, 6);
     // Chip 2's bank is untouched, so it keeps the defaults.
     const g = one('Exg2_CH1_24Bit', 1e6, { exg: { exg1, exg2: new Uint8Array(10) } });
     expect(g.value).toBeCloseTo(48.0810859, 6);

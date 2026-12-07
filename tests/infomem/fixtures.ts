@@ -90,6 +90,8 @@ export function fullFieldInfoMem(): Uint8Array {
   // ConfigSetupByte3: altAccelRange 2 (<<6) | pressure LSB 1 (<<4) | gsrRange 4 (<<1) | expPower
   b[9] = (2 << 6) | (1 << 4) | (4 << 1) | 1; // 0x99
   for (let i = 0; i < 10; i++) b[10 + i] = 0x10 + i; // EXG1 bank
+  // CONFIG2 bit 4 (VREF_4V) clear: generate always clears it (DEV-1692).
+  b[11] = 0x01;
   for (let i = 0; i < 10; i++) b[20 + i] = 0x20 + i; // EXG2 bank
   b[30] = 5; // BT baud index
   b[31] = 0x11; // derived 0

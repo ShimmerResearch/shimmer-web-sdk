@@ -428,19 +428,23 @@ describe('parseSdLogHeader — rejection paths', () => {
     );
   });
 
-  it('rejects a zero sampling divider and an empty channel set', () => {
-    expectCode(
-      () => parseSdLogHeader(buildSdLogHeader({ samplingDivider: 0, enabledSensors: BM.GSR })),
-      'BAD_HEADER',
+  /* Both refused until 0.5.45. ShimmerSDLog reads them, and so does
+     shimmer-host-core (DEV-1693). */
+  it('reads a zero sampling divider as an infinite rate, and says so', () => {
+    const h = parseSdLogHeader(buildSdLogHeader({ samplingDivider: 0, enabledSensors: BM.GSR }));
+    expect(h.samplingRateHz).toBe(Infinity);
+    expect(h.warnings).toContainEqual(expect.stringMatching(/divider is 0/));
+  });
+
+  it('reads a header that enables no channels: a record is its timestamp alone', () => {
+    const s3 = parseSdLogHeader(buildSdLogHeader({ enabledSensors: 0 }));
+    expect(s3.channels).toEqual([]);
+    expect(s3.packetSizeBytes).toBe(s3.timestampBytes);
+    const s3r = parseSdLogHeader(
+      buildSdLogHeader({ hw: 10, fwId: 3, fwVersion: [0, 1, 0], signalIds: [] }),
     );
-    expectCode(() => parseSdLogHeader(buildSdLogHeader({ enabledSensors: 0 })), 'BAD_HEADER');
-    expectCode(
-      () =>
-        parseSdLogHeader(
-          buildSdLogHeader({ hw: 10, fwId: 3, fwVersion: [0, 1, 0], signalIds: [] }),
-        ),
-      'BAD_HEADER',
-    );
+    expect(s3r.channels).toEqual([]);
+    expect(s3r.packetSizeBytes).toBe(s3r.timestampBytes);
   });
 });
 

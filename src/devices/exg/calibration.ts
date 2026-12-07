@@ -30,20 +30,28 @@ import { GAIN_VALUES, readExgField } from './registers.js';
 import type { ExgBanks } from './knobs.js';
 
 /**
- * The ADS1292R's two reference voltages, selected by `CONFIG2` bit 4
- * (`VREF_4V`): 0 → 2.42 V, 1 → 4.033 V.
+ * The ADS1292R's reference voltage on every Shimmer ExG board: 2.42 V.
  *
- * The datasheet rounds these to 2.4 V and 4 V and the chip header follows it
+ * The chip has a second reference, 4.033 V, selected by `CONFIG2` bit 4
+ * (`VREF_4V`; TI ADS1292R datasheet SBAS502C, section 8.6.1.3, Table 19), but
+ * section 8.3.6 "Reference" allows it only with a 5 V analog supply: "When
+ * using a 3-V analog supply, the internal reference must be set to 2.42 V". No
+ * Shimmer ExG board has a 5 V analog supply, so the reference is 2.42 V
+ * whatever the bit says, and every conversion here uses it (DEV-1692). A unit
+ * or an SD file written before the firmware cleared the bit may still hold it;
+ * the register codec reads such a bank as 2.42 V and clears the bit on every
+ * write.
+ *
+ * The datasheet rounds this to 2.4 V and the chip header follows it
  * (`Shimmer_Driver/EXG/ads1292.h:219,235-238`); the Java driver has always used
  * the unrounded 2.42 V in its conversion constants
- * (`ShimmerObject.java:721-724`), so these are the Java figures — a recording
+ * (`ShimmerObject.java:721-724`), so this is the Java figure — a recording
  * from this SDK and one from Consensys agree to the last decimal.
  *
- * The firmware's own defaults write `CONFIG2 = 0x80`, i.e. bit 4 clear, so
- * 2.42 V is what an untouched sensor uses (`Configuration/shimmer_config.c`,
- * the ECG default set).
+ * Until 0.5.45 this was the pair `[2.42, 4.033]`, and a bank with bit 4 set
+ * was calibrated at 4.033 V.
  */
-export const EXG_VREF_VOLTS: readonly [number, number] = Object.freeze([2.42, 4.033]);
+export const EXG_VREF_VOLTS = 2.42;
 
 /** Which resolution the enabled ExG sensor bits selected. */
 export type ExgSampleResolution = '24bit' | '16bit';
@@ -71,19 +79,17 @@ function gainFor(bank: Uint8Array, channel: 1 | 2): number {
   return GAIN_VALUES[setting] ?? UNDEFINED_SETTING_GAIN;
 }
 
-/** The reference voltage the bank selects. */
-function vrefFor(bank: Uint8Array): number {
-  return EXG_VREF_VOLTS[readExgField(bank, 'voltageReference') === 1 ? 1 : 0];
-}
-
 /**
  * The millivolts-per-count factor for one ExG channel.
  *
+ * The reference is always {@link EXG_VREF_VOLTS}, 2.42 V, whatever the bank's
+ * `CONFIG2` bit 4 holds (DEV-1692).
+ *
  * @param bank       That chip's 10-byte register bank, or `null` when the host
- *   has not read it. With `null` the chip's own defaults are assumed — gain 6,
- *   2.42 V — which is what the firmware writes and what the Java driver
- *   hard-codes; a caller that cares should read the bank
- *   (`Shimmer3RClient.readExgConfig()`) and say so to its user.
+ *   has not read it. With `null` the chip's own default gain, 6, is assumed —
+ *   what the firmware writes and what the Java driver hard-codes; a caller
+ *   that cares should read the bank (`Shimmer3RClient.readExgConfig()`) and say
+ *   so to its user.
  * @param channel    1 or 2.
  * @param resolution Which sample width the sensor bitmap selected.
  */
@@ -93,7 +99,7 @@ export function exgChannelMillivoltFactor(
   resolution: ExgSampleResolution,
 ): number {
   const gain = bank ? gainFor(bank, channel) : DEFAULT_GAIN;
-  const vref = bank ? vrefFor(bank) : EXG_VREF_VOLTS[0];
+  const vref = EXG_VREF_VOLTS;
   return resolution === '24bit'
     ? (vref * 1000) / gain / (2 ** 23 - 1)
     : (vref * 1000) / (2 * gain * (2 ** 15 - 1));
@@ -119,6 +125,7 @@ export function calibrateExgSample(
  * voltage and both channels' gains, per chip.
  */
 export interface ExgCalibrationSummary {
+  /** The reference voltage: always {@link EXG_VREF_VOLTS}, 2.42 V (DEV-1692). */
   vrefVolts: number;
   /** The channel's gain; -1 for the undefined setting 7, as the Java driver reads it. */
   gainCh1: number;
@@ -129,7 +136,7 @@ export interface ExgCalibrationSummary {
 /** Summarise one chip's bank; the chip defaults when `bank` is `null`. */
 export function summariseExgCalibration(bank: Uint8Array | null): ExgCalibrationSummary {
   return {
-    vrefVolts: bank ? vrefFor(bank) : EXG_VREF_VOLTS[0],
+    vrefVolts: EXG_VREF_VOLTS,
     gainCh1: bank ? gainFor(bank, 1) : DEFAULT_GAIN,
     gainCh2: bank ? gainFor(bank, 2) : DEFAULT_GAIN,
   };

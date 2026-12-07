@@ -180,18 +180,18 @@ a raw converter count, and — where a conversion exists — as a calibrated val
 carrying its unit. `oc.get(name, 'raw' | 'cal')` picks one; `oc.fields` walks
 them all.
 
-| Family                       | Unit                             | Notes                                                                                                                               |
-| ---------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Inertial (6 triples)         | `m/(s^2)`, `deg/s`, `local_flux` | Uses the device's own calibration once `applyCalibDump()` or `readCalibration()` has run; the range's factory seed otherwise        |
-| Battery                      | `mV`                             | ADC millivolts × 2, the board's divider                                                                                             |
-| External / internal ADC, PPG | `mV`                             | `raw × 3000 / 4095` — 12-bit at 3.0 V on **both** generations                                                                       |
-| Bridge amplifier HIGH / LOW  | `mV`                             | Shimmer3 with an SR49 board                                                                                                         |
-| ExG CH1 / CH2, both chips    | `mV`                             | From the chip's own reference and PGA gain; 16-bit mode is bits 22:7 of the 24-bit conversion, so its divisor carries a factor of 2 |
-| ExG status                   | `no_units`                       | The lead-off register, relayed untouched                                                                                            |
-| GSR                          | `uS`                             | Plus `GSR_RESISTANCE` in `kOhms` and `GSR_RANGE`, both calibrated-only                                                              |
-| Pressure / temperature       | `kPa`, `Degrees Celsius`         | Needs `readPressureCalibration()` first; a BMP581 self-compensates and needs nothing                                                |
-| `TIMESTAMP`                  | `ticks` raw, `ms` calibrated     | Unwrapped, not zeroed at stream start — the Java driver's convention                                                                |
-| `Timestamp_Unix`             | `ms`                             | Epoch milliseconds, present once the timeline is anchored                                                                           |
+| Family                       | Unit                             | Notes                                                                                                                           |
+| ---------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Inertial (6 triples)         | `m/(s^2)`, `deg/s`, `local_flux` | Uses the device's own calibration once `applyCalibDump()` or `readCalibration()` has run; the range's factory seed otherwise    |
+| Battery                      | `mV`                             | ADC millivolts × 2, the board's divider                                                                                         |
+| External / internal ADC, PPG | `mV`                             | `raw × 3000 / 4095` — 12-bit at 3.0 V on **both** generations                                                                   |
+| Bridge amplifier HIGH / LOW  | `mV`                             | Shimmer3 with an SR49 board                                                                                                     |
+| ExG CH1 / CH2, both chips    | `mV`                             | From the 2.42 V reference and PGA gain; 16-bit mode is bits 22:7 of the 24-bit conversion, so its divisor carries a factor of 2 |
+| ExG status                   | `no_units`                       | The lead-off register, relayed untouched                                                                                        |
+| GSR                          | `uS`                             | Plus `GSR_RESISTANCE` in `kOhms` and `GSR_RANGE`, both calibrated-only                                                          |
+| Pressure / temperature       | `kPa`, `Degrees Celsius`         | Needs `readPressureCalibration()` first; a BMP581 self-compensates and needs nothing                                            |
+| `TIMESTAMP`                  | `ticks` raw, `ms` calibrated     | Unwrapped, not zeroed at stream start — the Java driver's convention                                                            |
+| `Timestamp_Unix`             | `ms`                             | Epoch milliseconds, present once the timeline is anchored                                                                       |
 
 Three rules worth knowing before reading the numbers:
 

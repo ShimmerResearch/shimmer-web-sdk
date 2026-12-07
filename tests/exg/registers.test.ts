@@ -8,7 +8,11 @@ import {
   exgPresetLabel,
   EXG_PRESET_ARRAYS,
   GAIN_VALUES,
+  VOLTAGE_REFERENCE_LABELS,
+  readExgField,
+  setExgFieldPreserving,
 } from '../../src/devices/exg/index.js';
+import { clearExgVref4V } from '../../src/devices/exg/registers.js';
 
 // Sensor-bitmap masks (ConfigByteLayoutShimmer3.java:300-303).
 const EXG1_24BIT = 0x000010;
@@ -177,6 +181,75 @@ describe('applyExgMustBeBits (ExGConfigBytesDetails.java:507-525)', () => {
     bank2[7] = 0xbf; // every status bit high EXCEPT clock-divider (bit6)
     const out2 = encodeExgRegisters(decodeExgRegisters(bank2));
     expect(out2[7]).toBe(0x00);
+  });
+});
+
+// DEV-1692. CONFIG2 bit 4 (VREF_4V) selects the 4.033 V reference, which TI's
+// ADS1292R datasheet allows only with a 5 V analog supply (SBAS502C, section
+// 8.3.6 "Reference"; the bit is in section 8.6.1.3, Table 19). No Shimmer ExG
+// board has one, so the codec reads the field as 2.42 V and never writes the bit.
+describe('the ExG reference is locked at 2.42 V (DEV-1692)', () => {
+  /** The ECG bank with CONFIG2 bit 4 set, as a unit written before the fix may hold it. */
+  const with4V = (): Uint8Array => {
+    const b = u8(EXG_PRESET_ARRAYS.ecg.exg1);
+    b[1] |= 0x10;
+    return b;
+  };
+
+  it('offers 2.42 V only', () => {
+    expect([...VOLTAGE_REFERENCE_LABELS]).toEqual(['2.42 V']);
+  });
+
+  it('reads a bank holding the bit as 2.42 V, and keeps the raw byte as it was', () => {
+    const b = with4V();
+    expect(decodeExgRegisters(b).voltageReference).toEqual({ value: 0, label: '2.42 V' });
+    expect(readExgField(b, 'voltageReference')).toBe(0);
+    expect(decodeExgRegisters(b).raw[1] & 0x10).toBe(0x10);
+  });
+
+  it('must-be bits clear it, and leave the rest of CONFIG2 alone', () => {
+    for (let v = 0; v < 256; v++) {
+      const b = new Uint8Array(10);
+      b[1] = v;
+      applyExgMustBeBits(b);
+      expect(b[1] & 0x10, `CONFIG2 0x${v.toString(16)}`).toBe(0);
+      // bits 6, 5, 3, 1, 0 as written; bit 7 forced on, bit 2 forced off
+      expect(b[1] & 0x6b).toBe(v & 0x6b);
+    }
+  });
+
+  it('encode never writes it, whatever the settings say', () => {
+    const settings = decodeExgRegisters(u8(EXG_PRESET_ARRAYS.ecg.exg1));
+    const asked = { ...settings, voltageReference: { value: 1, label: '4.033 V' } };
+    expect(encodeExgRegisters(asked)[1] & 0x10).toBe(0);
+  });
+
+  it('decode then encode clears it and changes nothing else', () => {
+    const b = with4V();
+    const out = encodeExgRegisters(decodeExgRegisters(b));
+    expect([...out]).toEqual([...EXG_PRESET_ARRAYS.ecg.exg1]);
+  });
+
+  it('a field write never sets it, and clears it when it was set', () => {
+    const b = u8(EXG_PRESET_ARRAYS.ecg.exg1);
+    setExgFieldPreserving(b, 'voltageReference', 1);
+    expect([...b]).toEqual([...EXG_PRESET_ARRAYS.ecg.exg1]);
+    const c = with4V();
+    setExgFieldPreserving(c, 'voltageReference', 1);
+    expect([...c]).toEqual([...EXG_PRESET_ARRAYS.ecg.exg1]);
+  });
+
+  it('clearExgVref4V clears bit 4 of CONFIG2 alone, in place', () => {
+    const b = new Uint8Array(10).fill(0xff);
+    expect(clearExgVref4V(b)).toBe(b);
+    expect([...b]).toEqual([0xff, 0xef, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  });
+
+  it('no preset array holds the bit', () => {
+    for (const [name, arrays] of Object.entries(EXG_PRESET_ARRAYS)) {
+      expect(arrays.exg1[1] & 0x10, `${name} chip 1`).toBe(0);
+      expect(arrays.exg2[1] & 0x10, `${name} chip 2`).toBe(0);
+    }
   });
 });
 

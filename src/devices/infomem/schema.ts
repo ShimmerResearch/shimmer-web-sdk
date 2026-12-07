@@ -58,6 +58,7 @@ import {
   type Shimmer3SensorOption,
 } from '../shimmer3/sensorOptions.js';
 import { shimmer3ImuGenerationOfBoard } from '../shimmer3/imu.js';
+import { clearExgVref4V } from '../exg/registers.js';
 import type { PressureSensorKind } from '../pressure/types.js';
 
 /**
@@ -79,7 +80,9 @@ export type Shimmer3Generation = 'shimmer3-old-imu' | 'shimmer3-new-imu' | 'shim
  * kinematic calibration blocks respectively. Neither has a scalar reading a
  * generic editor could offer, so the kind exists to say "this field is that
  * many bytes wide" — a `u8` there would put a 0-255 spinner on the first byte
- * and leave the rest of the run unreachable.
+ * and leave the rest of the run unreachable. The one bit not taken verbatim
+ * is an ExG bank's CONFIG2 bit 4 (VREF_4V), which a write always clears, as
+ * `generateInfoMem` does: the reference is 2.42 V (DEV-1692).
  */
 export type InfoMemFieldKind =
   'bit' | 'u8' | 'u16le' | 'u16be' | 'u32be' | 'ascii12' | 'bytes10' | 'bytes21' | 'mac6[]';
@@ -1157,8 +1160,11 @@ export function writeInfoMemFieldValue(
       return;
     }
     case 'bytes10': {
+      // An ExG bank, written with CONFIG2 bit 4 clear (DEV-1692), as generateInfoMem writes it.
       const src = value as Uint8Array;
-      for (let i = 0; i < EXG_BANK_LEN; i++) bytes[idx + i] = (src[i] ?? 0) & 0xff;
+      const bank = new Uint8Array(EXG_BANK_LEN);
+      for (let i = 0; i < EXG_BANK_LEN; i++) bank[i] = (src[i] ?? 0) & 0xff;
+      bytes.set(clearExgVref4V(bank), idx);
       return;
     }
     case 'bytes21': {

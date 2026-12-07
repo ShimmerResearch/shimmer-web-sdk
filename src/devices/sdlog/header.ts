@@ -352,11 +352,11 @@ export function parseSdLog(bytes: Uint8Array): ParsedSdLog {
     );
   }
 
-  // Bytes 0-1: sampling divider, LSB-first. Hz = 32768 / divider.
+  // Bytes 0-1: sampling divider, LSB-first. Hz = 32768 / divider: Infinity for
+  // a divider of 0, as ShimmerSDLog reads it, and the records are still read.
+  // An infinite rate sizes no reorder window and no gyro on-the-fly window
+  // (StreamTimeline, gyroOnTheFlyWindow). Refused until 0.5.45 (DEV-1693).
   const rawSamplingDivider = bytes[0] | (bytes[1] << 8);
-  if (rawSamplingDivider === 0) {
-    throw new SdLogFormatError('BAD_HEADER', 'Sampling-rate divider is 0.');
-  }
   const samplingRateHz = SDLOG_CLOCK_FREQ / rawSamplingDivider;
 
   // Bytes 3-7: enabled sensors, 40-bit LSB-first, with the firmware-specific
@@ -459,6 +459,11 @@ export function parseSdLog(bytes: Uint8Array): ParsedSdLog {
   // SD file from a BMP581 unit has been decoded and checked against a Consensys
   // export yet.
   const warnings: string[] = [];
+  if (rawSamplingDivider === 0) {
+    warnings.push(
+      'Sampling-rate divider is 0, so the sampling rate is infinite, as the Java driver reads it; the records are still read.',
+    );
+  }
   const pressureField = readPressureSensorField(bytes, hardwareVersion, firmwareId, fwVersion);
   let ruleSensor: PressureSensorKind;
   let ruleSource: string;
@@ -531,9 +536,8 @@ export function parseSdLog(bytes: Uint8Array): ParsedSdLog {
   } else {
     channels = buildShimmer3SdLogChannels(enabledSensors, newImu, pressureSensor);
   }
-  if (channels.length === 0) {
-    throw new SdLogFormatError('BAD_HEADER', 'Header enables no data channels.');
-  }
+  // A header that enables no channels is read, as ShimmerSDLog reads it: each
+  // record is a timestamp alone. Refused until 0.5.45 (DEV-1693).
   if (
     pressureSensor === 'none' &&
     channels.some((c) => c.name === 'PRESSURE' || c.name === 'TEMPERATURE')

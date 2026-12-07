@@ -152,6 +152,30 @@ describe('Shimmer3RClient EXG live GET/SET', () => {
     expect(dev.banks[0][4]).toBe(ecg1[4]);
   });
 
+  // DEV-1692: the 4.033 V reference needs a 5 V analog supply that no Shimmer
+  // board has (TI SBAS502C, section 8.3.6), so CONFIG2 bit 4 always goes out
+  // clear, as the Java driver's writeEXGConfiguration sends it.
+  it('writeExgConfig sends CONFIG2 bit 4 clear on both chips, whatever the banks hold', async () => {
+    const dev = exgDevice();
+    const { t, client } = await connected(dev);
+
+    const ecg1 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg1);
+    const ecg2 = Uint8Array.from(EXG_PRESET_ARRAYS.ecg.exg2);
+    ecg1[1] |= 0x10;
+    ecg2[1] |= 0x10;
+    await client.writeExgConfig(ecg1, ecg2);
+
+    const sets = t.writes.filter((w) => w.bytes[0] === SET_EXG).map((w) => w.bytes);
+    expect(sets.length).toBe(2);
+    // CONFIG2 is instruction byte 5: bit 4 clear, every other bit as given.
+    expect(sets[0][5]).toBe(EXG_PRESET_ARRAYS.ecg.exg1[1]);
+    expect(sets[1][5]).toBe(EXG_PRESET_ARRAYS.ecg.exg2[1]);
+    expect(Array.from(sets[0].slice(6))).toEqual(EXG_PRESET_ARRAYS.ecg.exg1.slice(2));
+    expect(Array.from(sets[1].slice(6))).toEqual(EXG_PRESET_ARRAYS.ecg.exg2.slice(2));
+    // The caller's banks are not changed in place.
+    expect(ecg1[1] & 0x10).toBe(0x10);
+  });
+
   // DEV-1654: the rate is the Java driver's setExGRateFromFreq
   // (ShimmerObject.java:8374-8396), which shimmer-host-core follows
   // (configure.rs exg_rate): above 8 kHz it falls back to 2 (500 Hz). Until

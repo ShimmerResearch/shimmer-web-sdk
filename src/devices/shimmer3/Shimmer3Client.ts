@@ -53,6 +53,7 @@ import {
   isStaleKxtc9DefaultCalibration,
 } from '../calibration/staleDefaults.js';
 import { summariseExgBanks } from '../exg/calibration.js';
+import { clearExgVref4V } from '../exg/registers.js';
 import { GyroOnTheFlyCal, gyroOnTheFlyInfo } from '../calibration/gyroOnTheFly.js';
 import type { ExgBanks } from '../exg/knobs.js';
 import { parsePressureCalibrationResponse, type PressureCalibration } from '../pressure/index.js';
@@ -105,6 +106,14 @@ import {
   type ApplicableExgPreset,
   type ExgResolution,
 } from '../exg/index.js';
+
+/**
+ * How long {@link Shimmer3Client.stopStreaming} waits for the stop's ACK before
+ * it ends the stream without it, as Shimmer3RClient's stop does (DEV-1693).
+ */
+const STOP_ACK_MAX_MS = 3000;
+/** How often that wait looks for a link reset. */
+const STOP_ACK_POLL_MS = 50;
 
 // ---------------------------------------------------------------------------
 // Constructor options
@@ -205,6 +214,21 @@ export class Shimmer3Client extends BaseShimmerClient {
   private _rxSeq = 0;
   /** While true, {@link _handleNotify} only accumulates; a drain loop owns `_rxBuf`. */
   private _drainingResidual = false;
+  /**
+   * STOP_STREAMING's ACK, while {@link stopStreaming} waits for it: `awaited`
+   * from before the stop is written until the stream parser takes it at a
+   * packet boundary (`taken`, which ends the stream there) or the cap ends the
+   * wait (DEV-1693).
+   */
+  private _stopAck: 'none' | 'awaited' | 'taken' = 'none';
+  /** Wakes {@link _awaitStopAck} once the stop's ACK has ended the stream. */
+  private _stopAckWake: (() => void) | null = null;
+  /**
+   * Whether the stream buffer starts at a packet boundary: where the stream
+   * started, or straight after a decoded packet or a reply taken there. Used
+   * only to find a stop's ACK ({@link _parseStream}).
+   */
+  private _streamAtBoundary = false;
   /** Number of {@link _waitForResponse} calls currently awaiting an INQUIRY_RESPONSE. */
   private _awaitInq = 0;
   /**
@@ -379,7 +403,9 @@ export class Shimmer3Client extends BaseShimmerClient {
    * **Only fires while idle.** Once streaming, every inbound byte belongs to
    * the stream parser, which cannot tell a push from sample bytes and skips it
    * while resynchronising. Do not rely on this callback to notice that a
-   * recording stopped mid-stream.
+   * recording stopped mid-stream. The one exception is a stop's tail: while
+   * {@link stopStreaming} waits for its ACK, a push at a packet boundary is
+   * reported, before the ACK or after it (DEV-1693).
    *
    * HARDWARE-VERIFY: exercised against a scripted device only. No Shimmer3 has
    * pushed a status to it.
@@ -678,6 +704,8 @@ export class Shimmer3Client extends BaseShimmerClient {
     this._rxBuf = new Uint8Array(0);
     this._streaming = false;
     this._streamStarting = false;
+    this._stopAck = 'none';
+    this._streamAtBoundary = false;
     /* A status or battery read stranded on the old link is failed below, and
      * owes nothing on the next: left set, this hid the next link's first
      * status push from onDeviceStatus. */
@@ -1283,8 +1311,11 @@ export class Shimmer3Client extends BaseShimmerClient {
 
   /**
    * Write both ExG chips' 10-byte register banks (SET_EXG_REGS ×2), then read
-   * them back and verify. The banks go out verbatim — the oversampling-ratio
-   * injection is Shimmer3R-only.
+   * them back and verify. The banks go out as given but for CONFIG2 bit 4
+   * (VREF_4V), which is always sent clear: the 4.033 V reference needs a 5 V
+   * analog supply that no Shimmer board has (TI SBAS502C, section 8.3.6;
+   * DEV-1692), as the Java driver's `writeEXGConfiguration` does. The
+   * oversampling-ratio injection is Shimmer3R-only.
    *
    * WRITE-SAFETY DEVIATION FROM JAVA: Java applies SET_EXG_REGS immediately and
    * does not verify, relying on a timeout→disconnect failsafe
@@ -1313,8 +1344,8 @@ export class Shimmer3Client extends BaseShimmerClient {
       );
     }
 
-    const b1 = new Uint8Array(exg1);
-    const b2 = new Uint8Array(exg2);
+    const b1 = clearExgVref4V(new Uint8Array(exg1));
+    const b2 = clearExgVref4V(new Uint8Array(exg2));
     await this._writeExpectingAck(
       buildSetExgRegsCommand(EXG_CHIP1, b1),
       SHIMMER3_DEFAULTS.ACK_TIMEOUT_MS,
@@ -2042,6 +2073,9 @@ export class Shimmer3Client extends BaseShimmerClient {
     }
     this._streaming = true;
     this._streamStarting = false;
+    // The control drain stopped at the first packet's preamble: a boundary
+    this._streamAtBoundary = true;
+    this._stopAck = 'none';
     // Bytes that arrived after the ACK are the first data — parse them now.
     this._parseStream();
     // onStreamFrame may have ended the link: a stream that has gone is not started
@@ -2050,34 +2084,75 @@ export class Shimmer3Client extends BaseShimmerClient {
     this._link.throwIfReset(link, gone);
   }
 
+  /**
+   * Stop streaming (STOP_STREAMING_COMMAND 0x20).
+   *
+   * In-flight stream packets keep arriving for hundreds of ms after the stop.
+   * Flipping to control mode at once would let them hit {@link _drainControl},
+   * where a stray 0xFE fabricates a NACK and a stray 0x02 swallows real bytes,
+   * ACKs included. So the stream parser keeps the tail until the stop's own
+   * ACK, which it takes at a packet boundary: the stream ends there, and what
+   * follows the ACK goes to the control plane (DEV-1693). A status push at a
+   * boundary in that tail is reported, whether before the ACK or after it, and
+   * its leading ACK is never taken for the stop's. With no ACK found within
+   * {@link STOP_ACK_MAX_MS}, the stream ends then and the rest is discarded.
+   * shimmer-host-core's framer takes a stop's ACK the same way. Until 0.5.45
+   * the tail ran until the link had been quiet for 300 ms instead, so a stop
+   * always took at least that long, and the last packet, with no preamble
+   * behind it, was discarded.
+   *
+   * Not streaming (quiescing a device left streaming unattended, say), the
+   * bytes are only accumulated until the link has been quiet for 300 ms, and
+   * then discarded, as before.
+   *
+   * None of it once the link has been reset, before the wait or during it: the
+   * reset has already left the stream and emptied the buffer, and what arrives
+   * from then on is the next link's to parse.
+   *
+   * HARDWARE-VERIFY: the stop's ACK ending the stream has been run against a
+   * scripted device only. No Shimmer3 has been stopped against it, over
+   * classic Bluetooth or BLE.
+   */
   override async stopStreaming(): Promise<void> {
     const link = this._link.current;
-    this._emitStatus('STOP_STREAMING → sending, then draining residual stream…');
+    const streaming = this._streaming;
+    this._emitStatus(
+      streaming
+        ? 'STOP_STREAMING → sending; the stream ends at its ACK…'
+        : 'STOP_STREAMING → sending, then draining residual stream…',
+    );
+    // Before the write, so an ACK that lands while it is awaited is looked for
+    if (streaming) this._stopAck = 'awaited';
     try {
       await this._write(new Uint8Array([OPCODES.STOP_STREAMING_COMMAND]), link);
     } catch (err: unknown) {
       this._emitStatus(`STOP_STREAMING write failed: ${(err as Error).message}`);
     }
-    // In-flight stream packets keep arriving for hundreds of ms after STOP.
-    // Flipping to control mode instantly would let residual data hit
-    // _drainControl, where a stray 0xFE fabricates a NACK and a stray 0x02
-    // swallows real bytes (including ACKs). Keep the stream parser active while
-    // draining (or accumulate-only if we weren't in streaming mode — e.g.
-    // quiescing a device left streaming unattended), and only re-enable the
-    // control plane once the pipe has been quiet for ~300 ms.
-    //
-    // None of it once the link has been reset, before the drain or during it:
-    // the reset has already left the stream and emptied the buffer, and what
-    // arrives from then on is the next link's to parse.
     if (!this._link.isCurrent(link)) return;
     this._streamStarting = false;
-    if (!this._streaming) this._drainingResidual = true;
-    try {
-      await this._drainQuiescent(300, 3000, link);
-    } finally {
-      if (this._link.isCurrent(link)) this._drainingResidual = false;
+    if (streaming) {
+      try {
+        await this._awaitStopAck(link);
+      } finally {
+        // Not across a link reset, which has cleared it for the next link already
+        if (this._link.isCurrent(link)) this._stopAck = 'none';
+      }
+      if (!this._link.isCurrent(link)) return;
+      if (!this._streaming) {
+        // Its ACK ended the stream (_endStreamAtStopAck)
+        this._emitStatus('Streaming stopped.');
+        return;
+      }
+      this._log('stop: no ACK for the stop after', STOP_ACK_MAX_MS, 'ms; ending the stream');
+    } else {
+      this._drainingResidual = true;
+      try {
+        await this._drainQuiescent(300, 3000, link);
+      } finally {
+        if (this._link.isCurrent(link)) this._drainingResidual = false;
+      }
+      if (!this._link.isCurrent(link)) return;
     }
-    if (!this._link.isCurrent(link)) return;
     if (this._rxBuf.length) {
       this._log('stop drain: discarding', this._rxBuf.length, 'residual byte(s)');
     }
@@ -2091,18 +2166,67 @@ export class Shimmer3Client extends BaseShimmerClient {
   }
 
   /**
+   * Resolve once the stop's ACK has ended the stream ({@link _endStreamAtStopAck}),
+   * after {@link STOP_ACK_MAX_MS} without it, or once `link` has been reset.
+   */
+  private async _awaitStopAck(link: number): Promise<void> {
+    const start = Date.now();
+    const acked = new Promise<void>((resolve) => {
+      this._stopAckWake = resolve;
+    });
+    try {
+      while (
+        this._link.isCurrent(link) &&
+        this._streaming &&
+        Date.now() - start < STOP_ACK_MAX_MS
+      ) {
+        await Promise.race([acked, new Promise<void>((r) => setTimeout(r, STOP_ACK_POLL_MS))]);
+      }
+    } finally {
+      this._stopAckWake = null;
+    }
+  }
+
+  /**
+   * End the stream at the stop's ACK, which {@link _parseStream} has just taken
+   * at a packet boundary, and give what came after it to the control plane: the
+   * stream ended with the ACK, so those bytes are replies, such as a status
+   * push. Then wake {@link _awaitStopAck}.
+   */
+  private _endStreamAtStopAck(): void {
+    const link = this._link.current;
+    this._stopAck = 'none';
+    // A stream stopped inside its first half-second still gives out what it held
+    this._streamHold.release();
+    if (!this._link.isCurrent(link)) return;
+    this._streaming = false;
+    this._log(
+      this._rxBuf.length
+        ? `stop: its ACK ended the stream; ${this._rxBuf.length} byte(s) after it go to the control plane`
+        : 'stop: its ACK ended the stream',
+    );
+    if (this._rxBuf.length) this._drainControl();
+    const wake = this._stopAckWake;
+    this._stopAckWake = null;
+    wake?.();
+  }
+
+  /**
    * Resolve once no bytes have arrived for `quietMs` (checked every 50 ms via
    * the `_rxSeq` counter bumped in {@link _handleNotify}), or `maxMs` overall,
    * or once `link` has been reset: the bytes arriving after that are the next
    * link's, and they would keep a drain of the old one going.
    *
-   * HEURISTIC (hardware QA, please probe): the Shimmer3 streaming protocol has
-   * no end-of-stream handshake — STOP_STREAMING is ACKed but the firmware does
-   * not signal when the last data frame has been flushed over RFCOMM. Draining
-   * "until quiet" is therefore best-effort: the 300 ms quiet window / 3 s cap
-   * are tuned guesses, not protocol guarantees. Too short and a late residual
-   * frame leaks into the next command's control parsing; too long and stop()
-   * stalls. Values may need adjusting against real BT latency/buffering.
+   * Used where no stream is being parsed: before a start, and for a stop sent
+   * with no stream running. A running stream's stop ends at its ACK instead
+   * ({@link stopStreaming}).
+   *
+   * HEURISTIC (hardware QA, please probe): with nothing parsing the bytes, the
+   * end of a stray stream can only be judged by the link going quiet, so the
+   * 300 ms quiet window / 3 s cap are tuned guesses, not protocol guarantees.
+   * Too short and a late residual frame leaks into the next command's control
+   * parsing; too long and the caller stalls. Values may need adjusting against
+   * real BT latency/buffering.
    */
   private async _drainQuiescent(quietMs: number, maxMs: number, link: number): Promise<void> {
     const start = Date.now();
@@ -2134,19 +2258,56 @@ export class Shimmer3Client extends BaseShimmerClient {
   // follows the same double-preamble sync as Shimmer3RClient.
 
   private _parseStream(): void {
-    if (!this.schema) return;
     const sch = this.schema;
+    // With no schema, packets cannot be framed: only a stop's ACK before any is found
+    if (!sch && this._stopAck !== 'awaited') return;
     /* onStreamFrame runs synchronously, and a handler that disconnects or
        reconnects resets the link between frames. What is left is the old
        link's: decode none of it, and leave the next link's buffer alone. */
     const link = this._link.current;
-    const preamble = sch.dataPreambleByte;
-    const frameBytes = sch.frameBytes >>> 0;
-    const tsBytes = sch.timestampFmt === 'u16' ? 2 : 3;
+    const preamble = sch?.dataPreambleByte ?? 0;
+    const frameBytes = sch ? sch.frameBytes >>> 0 : 0;
+    const tsBytes = sch?.timestampFmt === 'u16' ? 2 : 3;
 
     let buf = this._rxBuf;
-    while (buf.length >= frameBytes * 2) {
-      if (buf[0] === preamble && buf[frameBytes] === preamble) {
+    for (;;) {
+      /* A stop's tail (DEV-1693). While the stop waits for its ACK, an ACK at
+         a packet boundary is that ACK, or the prefix of a status push,
+         [ACK][0x8A][0x71][status], which is reported and never taken for it.
+         An ACK that ends what has arrived is the stop's, without waiting for
+         the byte after it: the stream ends at the stop's ACK, so what follows
+         is the control plane's. shimmer-host-core's framer does the same. */
+      const stopTail = this._stopAck === 'awaited' && this._streamAtBoundary;
+      if (stopTail && buf.length > 0 && buf[0] === ACK) {
+        if (buf.length >= 2 && buf[1] === OPCODES.INSTREAM_CMD_RESPONSE) {
+          if (buf.length < 3) break;
+          if (buf[2] !== OPCODES.STATUS_RESPONSE) {
+            // An in-stream reply nothing asked for: resync past it
+            buf = buf.subarray(1);
+            this._streamAtBoundary = false;
+            continue;
+          }
+          const pushBytes = 3 + SHIMMER3_STATUS_PAYLOAD_BYTES;
+          if (buf.length < pushBytes) break;
+          // The frames held while the anchor settles came before it, and go out first
+          this._streamHold.release();
+          if (!this._link.isCurrent(link)) return;
+          this._maybeEmitDeviceStatus(buf.subarray(1, pushBytes));
+          if (!this._link.isCurrent(link)) return;
+          buf = buf.subarray(pushBytes);
+          continue;
+        }
+        buf = buf.subarray(1);
+        this._stopAck = 'taken';
+        break;
+      }
+      if (!sch) break;
+      /* A packet at a boundary with an ACK behind it, in a stop's tail: the ACK
+         says where the packet ends, so it is taken without the next preamble,
+         which may never come. Until 0.5.45 the last packet was discarded. */
+      const endsAtAck = stopTail && buf.length > frameBytes && buf[frameBytes] === ACK;
+      if (buf.length < frameBytes * 2 && !endsAtAck) break;
+      if (buf[0] === preamble && (buf[frameBytes] === preamble || endsAtAck)) {
         try {
           const frame = buf.subarray(0, frameBytes);
           let cursor = 1;
@@ -2205,17 +2366,21 @@ export class Shimmer3Client extends BaseShimmerClient {
           this._streamHold.offer(oc, stamped);
           if (!this._link.isCurrent(link)) return;
           buf = buf.subarray(frameBytes);
+          this._streamAtBoundary = true;
         } catch (e) {
           // A handler that ended the link and then threw: the rest is the old link's too
           if (!this._link.isCurrent(link)) return;
           this._log('frame decode error → sliding 1 byte', (e as Error).message);
           buf = buf.subarray(1);
+          this._streamAtBoundary = false;
         }
         continue;
       }
       buf = buf.subarray(1); // resync
+      this._streamAtBoundary = false;
     }
     this._rxBuf = buf.length ? new Uint8Array(buf) : new Uint8Array(0);
+    if (this._stopAck === 'taken') this._endStreamAtStopAck();
   }
 
   /**

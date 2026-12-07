@@ -30,6 +30,7 @@ import { parseSdLog, type ParsedSdLog } from './header.js';
 import {
   SdLogFormatError,
   type SdLogChannelCalibrationInfo,
+  type SdLogFormatErrorCode,
   type SdLogHeader,
   type SdLogRecord,
 } from './types.js';
@@ -59,6 +60,26 @@ export interface SdLogDecodeResult {
    * Java driver's file reader leaves it out. See `INVALID_ZERO_WINDOW_TICKS`.
    */
   droppedUnstampedRecords: number;
+  /**
+   * Files {@link decodeSdSession} left out of the session, in file order:
+   * each one whose header does not match the session's first, or could not be
+   * read. Their records are not in {@link records}, and the returned header's
+   * `warnings` name each one too. Always empty for {@link decodeSdLogFile}.
+   */
+  refusedFiles: SdLogRefusedFile[];
+}
+
+/** A file left out of an SD session (DEV-1693). */
+export interface SdLogRefusedFile {
+  /** The file's name, e.g. `"003"`. */
+  name: string;
+  /**
+   * `INCONSISTENT_SESSION` when its header does not match the session's first
+   * file's; otherwise the code its header was refused with on its own.
+   */
+  code: SdLogFormatErrorCode;
+  /** Why, e.g. "MAC address (…) is not the first file's (…)". */
+  reason: string;
 }
 
 /**
@@ -256,10 +277,41 @@ export function decodeSdLogFile(bytes: Uint8Array, opts?: SdLogDecodeOptions): S
     records,
     truncated: budget.truncated,
     droppedUnstampedRecords: budget.droppedUnstamped,
+    refusedFiles: [],
   };
 }
 
 const isDataFileName = (name: string): boolean => !name.includes('.');
+
+/**
+ * How a later file's header differs from the session's first, if it does: the
+ * four fields Consensys compares (ParserLoggedDataToDatabase#compareSDHeader),
+ * then the channels, so that every record of the session has the same columns.
+ * Null when it matches.
+ */
+function sessionMismatch(first: ParsedSdLog, later: ParsedSdLog): string | null {
+  const f = first.header;
+  const h = later.header;
+  if (h.macAddress !== f.macAddress) {
+    return `MAC address (${h.macAddress}) is not the first file's (${f.macAddress})`;
+  }
+  if (h.samplingRateHz !== f.samplingRateHz) {
+    return `sampling rate (${h.samplingRateHz} Hz) is not the first file's (${f.samplingRateHz} Hz)`;
+  }
+  if (h.enabledSensors !== f.enabledSensors) {
+    return "enabled sensors (header bytes 3-7) are not the first file's";
+  }
+  if (h.trial.id !== f.trial.id) {
+    return `trial ID (${h.trial.id}) is not the first file's (${f.trial.id})`;
+  }
+  const same =
+    later.channels.length === first.channels.length &&
+    later.channels.every((c, i) => {
+      const o = first.channels[i];
+      return c.name === o.name && c.dataType === o.dataType && c.sizeBytes === o.sizeBytes;
+    });
+  return same ? null : "channels are not the first file's";
+}
 
 /**
  * Decode a multi-file SD session (files `000`, `001`, … within one
@@ -268,9 +320,16 @@ const isDataFileName = (name: string): boolean => !name.includes('.');
  * - Files whose names contain a `.` are ignored (UtilDock's "a log file is a
  *   name containing no dot" rule); remaining names must be numeric.
  * - Files are concatenated in ascending numeric order.
- * - Headers must agree on MAC address, sampling rate, enabled sensors and
- *   trial id (ParserLoggedDataToDatabase#compareSDHeader), otherwise
- *   `INCONSISTENT_SESSION` is thrown.
+ * - The first file whose header can be read is the session's first. A later
+ *   file whose header does not agree with it on MAC address, sampling rate,
+ *   enabled sensors and trial id (ParserLoggedDataToDatabase#compareSDHeader),
+ *   or on the channels, is refused, and so is a file whose header cannot be
+ *   read: it is left out, listed in `refusedFiles` and named in the header's
+ *   `warnings`, and the rest of the session is decoded (DEV-1693). Until
+ *   0.5.45 one such file failed the whole session with `INCONSISTENT_SESSION`
+ *   or its own error. A file of no bytes, which the firmware leaves when power
+ *   fails just after it opens a new file, is left out without a word, as one
+ *   holding only its header is.
  * - Each file restarts its own timestamp-unwrap state and uses its own
  *   header's initial timestamp, so absolute times remain continuous across
  *   file boundaries on modern firmware.
@@ -303,30 +362,42 @@ export function decodeSdSession(
     }
   }
 
-  const parsedFiles = numbered.map(({ file }) => ({
-    name: file.name,
-    bytes: file.bytes,
-    parsed: parseSdLog(file.bytes),
-  }));
+  const parsedFiles: { name: string; bytes: Uint8Array; parsed: ParsedSdLog }[] = [];
+  const refusedFiles: SdLogRefusedFile[] = [];
+  let firstError: SdLogFormatError | null = null;
+  for (const { file } of numbered) {
+    if (file.bytes.length === 0) continue;
+    let parsed: ParsedSdLog;
+    try {
+      parsed = parseSdLog(file.bytes);
+    } catch (e) {
+      if (!(e instanceof SdLogFormatError)) throw e;
+      firstError ??= e;
+      const message = e.message.replace(/\.$/, '');
+      refusedFiles.push({
+        name: file.name,
+        code: e.code,
+        reason: `its header cannot be read: ${message}`,
+      });
+      continue;
+    }
+    const why = parsedFiles.length ? sessionMismatch(parsedFiles[0].parsed, parsed) : null;
+    if (why) {
+      refusedFiles.push({ name: file.name, code: 'INCONSISTENT_SESSION', reason: `its ${why}` });
+      continue;
+    }
+    parsedFiles.push({ name: file.name, bytes: file.bytes, parsed });
+  }
+  // No header could be read: the first file's own error, as a single file's decode gives it
+  if (parsedFiles.length === 0) {
+    throw firstError ?? new SdLogFormatError('NO_DATA', 'Every file in the session is empty.');
+  }
 
   const first = parsedFiles[0].parsed.header;
   // Populate the returned header's calibration metadata (and calibrated channel
   // flags) even if the first file turns out to be header-only.
   first.calibration = buildSdLogCalibPlan(first, parsedFiles[0].parsed.channels).info;
-  for (const { name, parsed } of parsedFiles) {
-    const h = parsed.header;
-    if (
-      h.macAddress !== first.macAddress ||
-      h.samplingRateHz !== first.samplingRateHz ||
-      h.enabledSensors !== first.enabledSensors ||
-      h.trial.id !== first.trial.id
-    ) {
-      throw new SdLogFormatError(
-        'INCONSISTENT_SESSION',
-        `Header of file "${name}" does not match the session's first file (MAC/rate/sensors/trial id).`,
-      );
-    }
-  }
+  for (const r of refusedFiles) first.warnings.push(`File ${r.name} refused: ${r.reason}.`);
 
   const withData = parsedFiles.filter((f) => f.bytes.length > f.parsed.header.headerLengthBytes);
   if (withData.length === 0) {
@@ -361,5 +432,6 @@ export function decodeSdSession(
     records,
     truncated: budget.truncated,
     droppedUnstampedRecords: budget.droppedUnstamped,
+    refusedFiles,
   };
 }

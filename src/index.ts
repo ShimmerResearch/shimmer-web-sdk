@@ -1036,6 +1036,7 @@ export type {
   SdLogChannelSpec,
   SdLogDecodeOptions,
   SdLogDecodeResult,
+  SdLogRefusedFile,
   SdCompanionKind,
 } from './devices/sdlog/index.js';
 
