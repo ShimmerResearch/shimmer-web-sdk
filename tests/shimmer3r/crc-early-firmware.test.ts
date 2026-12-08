@@ -184,7 +184,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
     for (const stop of STOPS) {
       it(`is refused on v1.00.010 over ${link.name}, so the command after ${stop.name} is answered`, async () => {
         const dev = device({ link, firmware: V1_00_010 });
-        const client = new Shimmer3RClient({ debug: false });
+        const client = new Shimmer3RClient({ logStartNack: false, debug: false });
         await client.connect(dev.t);
         await client.inquiry();
 
@@ -202,7 +202,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
       // firmware that keeps the CRC, the client keeps it too and both stay in
       // step through a whole start and stop.
       const dev = device({ link, firmware: V1_00_011 });
-      const client = new Shimmer3RClient({ debug: false });
+      const client = new Shimmer3RClient({ logStartNack: false, debug: false });
       await client.connect(dev.t);
       await client.inquiry();
       const frames: Array<boolean | null> = [];
@@ -222,7 +222,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
 
   it('refuses the one-byte CRC too', async () => {
     const dev = device({ link: LINKS[0], firmware: V1_00_010 });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
     await expect(client.setCrcMode(CRC_MODE.ONE_BYTE)).rejects.toThrow(/v1\.00\.011/);
     expect(sent(dev.t)).not.toContain(OPCODES.SET_CRC_COMMAND);
@@ -231,7 +231,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
   it('still turns the CRC off there, without asking for any version first', async () => {
     // Off is the device's own state after a stop, so it is always safe to ask for.
     const dev = device({ link: LINKS[0], firmware: V1_00_010 });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
     await client.setCrcMode(CRC_MODE.OFF);
     expect(sent(dev.t)).toEqual([OPCODES.SET_CRC_COMMAND]);
@@ -248,7 +248,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
        this device sends, so it is let through too, deliberately: the gate
        believes the hardware the device reports. */
     const dev = device({ link: LINKS[1], firmware: [3, 1, 0, 8], hardwareVersion: HW.SHIMMER3 });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
     await client.setCrcMode(CRC_MODE.TWO_BYTE);
     expect(client.crcMode).toBe(CRC_MODE.TWO_BYTE);
@@ -257,7 +257,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
 
   it('refuses when the firmware version cannot be read, since it might be one of them', async () => {
     const dev = device({ link: LINKS[0], firmware: V1_00_011, ignoreFwVersion: true });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
 
     vi.useFakeTimers();
@@ -279,7 +279,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
        status width be known. A status under a CRC would then be sized by the
        byte after its first, which can be the CRC's own. */
     const dev = device({ link: LINKS[1], firmware: V1_00_011, ignoreDeviceVersion: true });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
 
     vi.useFakeTimers();
@@ -303,7 +303,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
        off a framed link marks the stream started before the start command's
        first await. */
     const dev = device({ link: LINKS[0], firmware: V1_00_011 });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(dev.t);
     await client.readDeviceVersion();
     await client.readFwVersion();
@@ -319,7 +319,7 @@ describe('a link CRC on Shimmer3R firmware that drops it when sensing stops', ()
   });
 
   it('a reconnect to such a device says why the CRC is off, and keeps the request for the next one', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const statuses: string[] = [];
     client.onStatus = (s) => statuses.push(s);
 

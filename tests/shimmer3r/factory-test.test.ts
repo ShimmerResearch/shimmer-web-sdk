@@ -88,7 +88,7 @@ async function connected(opts: {
     }
     setTimeout(() => t.notify(new Uint8Array([ACK])), 0);
   });
-  const client = new Shimmer3RClient({ debug: false });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false });
   await client.connect(t);
   return { t, client, send };
 }
@@ -199,7 +199,7 @@ describe('runFactoryTest — with the link CRC on', () => {
       }
       setTimeout(() => t.notify(appendCrc(new Uint8Array([ACK]), mode as never)), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
     await client.setCrcMode(2);
 
@@ -289,7 +289,7 @@ describe('runFactoryTest — refusals and state', () => {
       }
       setTimeout(() => t.notify(new Uint8Array([ACK])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
     const ctl = new AbortController();
     const run = client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.LEDS, {
@@ -346,7 +346,7 @@ describe('runFactoryTest — refusals and state', () => {
       }
       setTimeout(() => t.notify(new Uint8Array([ACK])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
     const version = client.readFwVersion();
     await new Promise((r) => setTimeout(r, 20));
@@ -401,7 +401,7 @@ describe('runFactoryTest — refusals and state', () => {
       }
       setTimeout(() => t.notify(new Uint8Array([ACK])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
     const before = t.writes.filter((w) => w.bytes[0] === OPCODES.SET_FACTORY_TEST).length;
     await expect(client.runFactoryTest(SHIMMER3_FACTORY_TEST_TYPE.MAIN)).rejects.toMatchObject({
@@ -598,7 +598,7 @@ describe('the factory-test suites each release runs (DEV-1637)', () => {
             : [ACK]);
       setTimeout(() => t.notify(new Uint8Array(reply)), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
     await client.readDeviceVersion();
     await client.readFwVersion();

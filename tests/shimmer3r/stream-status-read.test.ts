@@ -141,7 +141,7 @@ async function streamingDevice(link: Link, mode: CrcMode, versions = true) {
     } else reply([ACK]);
   });
 
-  const client = new Shimmer3RClient({ debug: false });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false });
   await client.connect(t);
   await client.inquiry();
   // The status width comes from the versions, which a host reads at connect.

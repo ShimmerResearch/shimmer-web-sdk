@@ -67,7 +67,7 @@ async function sensor(hardwareVersion: number, fw: FwTuple) {
       reply([ACK]);
     }
   });
-  const client = new Shimmer3RClient({ debug: false });
+  const client = new Shimmer3RClient({ debug: false, logStartNack: false });
   await client.connect(t);
   return { client, written, setFeatures };
 }
