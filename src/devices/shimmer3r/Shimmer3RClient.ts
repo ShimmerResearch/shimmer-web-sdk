@@ -418,7 +418,9 @@ function withoutLeadingAck(msg: Uint8Array): Uint8Array {
  * (`ShimSens_checkStartLoggingConditions`). Firmware released so far ACKs a
  * start it cannot carry out and does nothing (START_SDBT then streams alone),
  * so there this error never comes and the status bits are what tell. Firmware
- * that NACKs such a start starts nothing, not even the stream.
+ * with FEATURE_LOG_START_NACK NACKs such a start instead, for a connection that
+ * opted in ({@link Shimmer3RClient.setLogStartNack}, at connect by default),
+ * and starts nothing, not even the stream.
  */
 export class LogStartRefusedError extends Error {
   constructor(readonly command: 'START_LOGGING' | 'START_SDBT') {
@@ -535,6 +537,15 @@ export interface Shimmer3RClientOptions extends ShimmerClientOptions {
    * {@link Shimmer3RClient.imuGeneration}).
    */
   imuGeneration?: Shimmer3ImuGeneration;
+  /**
+   * Ask the firmware, on every connect, to NACK a log start it cannot carry
+   * out (SET_FEATURE / FEATURE_LOG_START_NACK, DEV-1701), so that
+   * {@link Shimmer3RClient.startLogging} and
+   * {@link Shimmer3RClient.startStreamingAndLogging} throw
+   * {@link LogStartRefusedError} instead of resolving on a start that did
+   * nothing. Default true. See {@link Shimmer3RClient.setLogStartNack}.
+   */
+  logStartNack?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -706,6 +717,14 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * are re-framed even over BLE with no CRC ({@link _reframing}).
    */
   private _eventFramesPossible = false;
+  /** {@link Shimmer3RClientOptions.logStartNack}: opt in at every connect. */
+  private readonly _wantLogStartNack: boolean;
+  /**
+   * Whether this link is opted in to the refused-log-start NACK: true once the
+   * firmware ACKed `[0xB7][4][1]`, false when it was not asked, NACKed it or
+   * was opted out. The firmware clears it on connect and disconnect.
+   */
+  private _logStartNack = false;
   /** Re-framing accumulator, used only while {@link _reframing}. */
   private _ctrlBuf: Uint8Array = new Uint8Array(0);
   /** A stop's drain of the stream tail, while one runs; commands wait for it. */
@@ -1067,6 +1086,7 @@ export class Shimmer3RClient extends BaseShimmerClient {
       opts.idleKeepAliveMs ?? BYTE_STREAM_LINK.KEEP_ALIVE_IDLE_MS,
     );
     this._imuGenerationOption = opts.imuGeneration;
+    this._wantLogStartNack = opts.logStartNack ?? true;
   }
 
   /**
@@ -1277,6 +1297,24 @@ export class Shimmer3RClient extends BaseShimmerClient {
       );
     }
     await this._reestablishCrcMode();
+    if (this._wantLogStartNack && this._linkGeneration === link) await this._optInLogStartNack();
+  }
+
+  /**
+   * Opt this link in to the refused-log-start NACK at connect
+   * ({@link setLogStartNack}). A failure is reported and the link goes on
+   * without it, never thrown: a refused start is then ACKed, as it is by every
+   * firmware without the feature, and the status bits still tell.
+   */
+  private async _optInLogStartNack(): Promise<void> {
+    try {
+      await this.setLogStartNack(true);
+    } catch (e) {
+      this._emitStatus(
+        `Could not opt in to the refused-log-start NACK (${(e as Error).message}); ` +
+          'a refused log start will be ACKed.',
+      );
+    }
   }
 
   /**
@@ -1398,8 +1436,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
     this._timeline.setClockSet(null);
     this._rxBuf = new Uint8Array(0);
     this._ctrlBuf = new Uint8Array(0);
-    // The firmware clears the opt-in on every connect and disconnect
+    // The firmware clears the opt-ins on every connect and disconnect
     this._eventFramesPossible = false;
+    this._logStartNack = false;
     this._streaming = false;
     this._streamAligned = false;
     this._streamAlignRejects = 0;
@@ -2793,6 +2832,60 @@ export class Shimmer3RClient extends BaseShimmerClient {
     }
     this._emitStatus(`Event stream ${enabled ? 'on' : 'off'}`);
     return true;
+  }
+
+  /**
+   * Opt this connection in to (or out of) the NACK for a log start the
+   * firmware cannot carry out (SET_FEATURE / FEATURE_LOG_START_NACK,
+   * DEV-1701). Opted in, a START_LOGGING or START_SDBT sent while the sensor
+   * is docked, on USB power, without a card, with an SD file error or with
+   * logging off in byte 232 is NACKed and starts nothing, and
+   * {@link startLogging} and {@link startStreamingAndLogging} throw
+   * {@link LogStartRefusedError}. Without it the firmware ACKs such a start
+   * and does nothing.
+   *
+   * {@link connect} calls this unless
+   * {@link Shimmer3RClientOptions.logStartNack} is false. It lasts for this
+   * connection only: the firmware clears it on connect and on disconnect.
+   *
+   * @returns false when the firmware is older than SET_FEATURE and so is not
+   *   asked (`_hasSetFeature`: it would run the bytes as commands), or NACKs
+   *   feature 4, which is how firmware without the opt-in answers; true once
+   *   it is ACKed
+   */
+  async setLogStartNack(enabled: boolean): Promise<boolean> {
+    if (!this._transport) throw new Error('Not connected (RX missing)');
+    const link = this._linkGeneration;
+    if (!(await this._hasSetFeature())) {
+      this._emitStatus('Log-start NACK not supported by this firmware (older than SET_FEATURE)');
+      return false;
+    }
+    this._emitStatus(`SET_FEATURE log-start-nack=${enabled ? 1 : 0} → waiting for ACK…`);
+    try {
+      await this._writeExpectingAck(
+        new Uint8Array([OPCODES.SET_FEATURE, BT_FEATURE.LOG_START_NACK, enabled ? 1 : 0]),
+        1500,
+      );
+    } catch (e) {
+      if (e instanceof Error && e.message === 'NACK received') {
+        if (this._linkGeneration === link) this._logStartNack = false;
+        this._emitStatus('Log-start NACK not supported by this firmware (feature 4 NACKed)');
+        return false;
+      }
+      throw e;
+    }
+    if (this._linkGeneration === link) this._logStartNack = enabled;
+    this._emitStatus(`Log-start NACK ${enabled ? 'on' : 'off'}`);
+    return true;
+  }
+
+  /**
+   * Whether this connection is opted in to the refused-log-start NACK
+   * ({@link setLogStartNack}): if not, a log start the firmware cannot carry
+   * out is ACKed, and only {@link getStatus} tells that no log started.
+   */
+  get logStartNack(): boolean {
+    return this._logStartNack;
   }
 
   /**
@@ -4960,8 +5053,9 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * The ACK says the command ran, not that a log started: firmware released so
    * far ACKs a start it cannot carry out (docked, on USB power, no card, an SD
    * file error, logging off in byte 232) and does nothing. Confirm with
-   * {@link getStatus} (`sdLogging`) or the next status push. Firmware that
-   * NACKs such a start makes this throw instead.
+   * {@link getStatus} (`sdLogging`) or the next status push. Firmware with
+   * FEATURE_LOG_START_NACK, on a connection opted in ({@link setLogStartNack},
+   * at connect by default), NACKs such a start, and this throws instead.
    *
    * @throws LogStartRefusedError when the firmware NACKs the start
    */

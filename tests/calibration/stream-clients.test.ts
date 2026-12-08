@@ -109,7 +109,7 @@ async function connectAndStream(
   clientOpts: Record<string, unknown> = {},
   before?: (c: Shimmer3RClient) => Promise<void>,
 ): Promise<{ client: Shimmer3RClient; received: ObjectCluster[] }> {
-  const client = new Shimmer3RClient({ transport: t, ...clientOpts });
+  const client = new Shimmer3RClient({ logStartNack: false, transport: t, ...clientOpts });
   const received: ObjectCluster[] = [];
   client.onStreamFrame = (oc) => received.push(oc);
   await client.connect();
@@ -304,7 +304,7 @@ describe('Shimmer3RClient — calibrated channels end to end', () => {
 
   it('rejects an out-of-range alt-mag setting', async () => {
     const t = scriptedDevice({ channelIds: [0x17, 0x18, 0x19] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await expect(client.setAltMagRange(4)).rejects.toThrow(/0–3/);
   });
@@ -313,7 +313,7 @@ describe('Shimmer3RClient — calibrated channels end to end', () => {
     // ConfigSetupByte3 bits 4-5 = the low two bits, ConfigSetupByte4 bit 0 the MSB.
     const config = [0, 0, 0, 2 << 4, 1, 0, 0];
     const t = scriptedDevice({ channelIds: [0x1b, 0x1a], config });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     expect(client.pressureOversampling).toBe(2 | (1 << 2));
@@ -352,7 +352,7 @@ describe('Shimmer3RClient — calibration provenance', () => {
 
   it('reports `default` until something has been read', async () => {
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     const info = client.calibrationInfo;
@@ -369,7 +369,7 @@ describe('Shimmer3RClient — calibration provenance', () => {
 
   it('follows a dump once adopted, and only at the range it covers', async () => {
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
 
@@ -393,7 +393,7 @@ describe('Shimmer3RClient — calibration provenance', () => {
 
   it('says so when a dump holds nothing usable', async () => {
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     const status: string[] = [];
     client.onStatus = (m) => status.push(m);
     await client.connect();
@@ -409,7 +409,7 @@ describe('Shimmer3RClient — calibration provenance', () => {
       pressure: { sensorId: 2, coeffs: BMP390_COEFFS },
       exg: { exg1: new Array(10).fill(0), exg2: new Array(10).fill(0) },
     });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     await client.readPressureCalibration();
@@ -460,7 +460,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
   it('emits an unwrapped device clock in ms, and no unix time before an anchor', async () => {
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
     const payload = [...u16le(0), ...u16le(0), ...u16le(0)];
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     const received: ObjectCluster[] = [];
     client.onStreamFrame = (oc) => received.push(oc);
     await client.connect();
@@ -486,7 +486,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
   it('places samples on the sensor’s own clock, exactly, once it has been read', async () => {
     const t = withClock([0x0a, 0x0b, 0x0c]);
     const payload = [...u16le(0), ...u16le(0), ...u16le(0)];
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     const received: ObjectCluster[] = [];
     client.onStreamFrame = (oc) => received.push(oc);
     await client.connect();
@@ -534,7 +534,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
     // A device that never answers GET_RWC must not make starting a stream wait
     // for a timeout. Nothing here scripts 0xA7 or 0x91.
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     const started = Date.now();
@@ -545,7 +545,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
 
   it('re-anchors after the clock is written, so the axis follows the new time', async () => {
     const t = withClock([0x0a, 0x0b, 0x0c]);
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     await client.getRtcTime();
@@ -558,7 +558,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
   it('unwraps the counter, so a stream across the 512 s boundary is monotonic', async () => {
     const t = withClock([0x0a, 0x0b, 0x0c]);
     const payload = [...u16le(0), ...u16le(0), ...u16le(0)];
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     const received: ObjectCluster[] = [];
     client.onStreamFrame = (oc) => received.push(oc);
     await client.connect();
@@ -585,7 +585,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
        64 s reads as a reordered packet instead of a roll-over. Nothing about
        the stream looks wrong until a recording comes out 512 s short. */
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     await client.connect();
     await client.inquiry();
     client.anchorStreamClock = false;
@@ -598,7 +598,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
   it('places a swapped pair of frames where they were taken, not a modulo later', async () => {
     const t = scriptedDevice({ channelIds: [0x0a, 0x0b, 0x0c] });
     const payload = [...u16le(0), ...u16le(0), ...u16le(0)];
-    const client = new Shimmer3RClient({ transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, transport: t });
     const received: ObjectCluster[] = [];
     client.onStreamFrame = (oc) => received.push(oc);
     await client.connect();
@@ -627,7 +627,7 @@ describe('Shimmer3RClient — real-world time on the stream', () => {
        u16 stream never saw a wrap, and every 2 s its device clock dropped back
        almost 2 s. `Shimmer3Client` had always set this; this client had the
        same option and did not. */
-    const client = new Shimmer3RClient({ timestampFmt: 'u16' });
+    const client = new Shimmer3RClient({ logStartNack: false, timestampFmt: 'u16' });
     expect(client.timelineState.timestampBits).toBe(24);
     // Reaching into the private prepare step is the honest way to test it
     // without a whole u16 scripted device: it is what startStreaming calls.

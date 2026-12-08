@@ -26,7 +26,7 @@ type Reply = (bytes: Uint8Array, tr: LoopbackTransport) => void;
 async function framed(reply: Reply): Promise<{ t: LoopbackTransport; client: Shimmer3RClient }> {
   const t = new LoopbackTransport({ deviceName: 'Shimmer3R-BLE' });
   t.setOnWrite((bytes, tr) => reply(new Uint8Array(bytes), tr));
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return { t, client };
 }
@@ -38,7 +38,7 @@ async function unframed(reply: Reply): Promise<{ t: LoopbackTransport; client: S
     deviceName: 'Shimmer3R-SPP',
   });
   t.setOnWrite((bytes, tr) => reply(new Uint8Array(bytes), tr));
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return { t, client };
 }
@@ -136,7 +136,7 @@ describe('Shimmer3RClient.readDeviceVersion', () => {
   });
 
   it('throws when not connected', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await expect(client.readDeviceVersion()).rejects.toThrow(/Not connected/);
   });
 });
@@ -486,7 +486,7 @@ describe('Shimmer3RClient.getStatus', () => {
   }, 3000);
 
   it('throws when not connected', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await expect(client.getStatus()).rejects.toThrow(/Not connected/);
   });
 
@@ -692,7 +692,7 @@ describe('Shimmer3RClient.getBattery', () => {
   });
 
   it('throws when not connected', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await expect(client.getBattery()).rejects.toThrow(/Not connected/);
   });
 
