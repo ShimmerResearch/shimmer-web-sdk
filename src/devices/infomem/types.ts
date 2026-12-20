@@ -263,6 +263,25 @@ export interface InfoMemDeviceConfig {
     tcxo: boolean;
     /** Bluetooth disabled while logging (ExperimentConfig0 bit 3). */
     disableBluetooth: boolean;
+    /**
+     * Flash the LEDs when the real-world clock was never set (ExperimentConfig0
+     * bit 4, DEV-1799). Parsed as false where the firmware does not have it
+     * (`InfoMemLayout.idxShowErrorLedsRtc` undefined). Left out of a hand-built
+     * config, generate leaves the bit as the base image has it.
+     */
+    showErrorLedsRtc?: boolean;
+    /**
+     * Flash the LEDs on an SD card error (ExperimentConfig0 bit 0, DEV-1799).
+     * Parsed and generated as `showErrorLedsRtc` is, by
+     * `InfoMemLayout.idxShowErrorLedsSd`.
+     */
+    showErrorLedsSd?: boolean;
+    /**
+     * Stop logging when the battery is low (ExperimentConfig1 bit 0, DEV-1799).
+     * Parsed and generated as `showErrorLedsRtc` is, by
+     * `InfoMemLayout.idxLowBatteryAutoStop`.
+     */
+    lowBatteryAutoStop?: boolean;
   };
   /**
    * Configuration byte 232 as stored: the button mode, log triggers and TTL

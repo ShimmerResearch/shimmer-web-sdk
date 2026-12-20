@@ -43,7 +43,8 @@
  * "GSR cannot be used with ExG" at the level of a chosen ExG mode — which is
  * exactly what `'EXG'` is here. And Java's per-channel lists are asymmetric
  * where a derived channel is involved (PPG, the resistance amplifier, skin
- * temperature); this SDK models none of those, so its table is symmetric.
+ * temperature). This SDK models the GSR+ board's PPG as `'PPG'` (DEV-1799) and
+ * not the bridge amplifier's two probes, and its table is symmetric.
  *
  * **One firmware rule is deliberately absent.** `checkAndCorrectConfig` also
  * clears a chip's 16-bit ExG flag when its 24-bit flag is set
@@ -66,6 +67,7 @@
 
 import { SensorBitmapShimmer3, type SensorBitmapShimmer3Key } from '../shimmer3r/SensorBitmap.js';
 import type { ShimmerGeneration } from '../shimmer3r/channelFormats.js';
+import { BIT_SHIFT, type InfoMemLayout } from '../infomem/layout.js';
 
 // ---------------------------------------------------------------------------
 // Keys
@@ -80,7 +82,7 @@ import type { ShimmerGeneration } from '../shimmer3r/channelFormats.js';
  * *sensor*, and every conflict applies to all four alike — so a host chooses an
  * ExG mode and this module talks about that.
  */
-export type SensorRuleKey = SensorBitmapShimmer3Key | 'EXG';
+export type SensorRuleKey = SensorBitmapShimmer3Key | 'EXG' | 'PPG';
 
 /** Any ExG bit set means the ExG front end is enabled. */
 export const EXG_ANY_MASK =
@@ -97,9 +99,48 @@ const INTERNAL_ADC_KEYS: readonly SensorRuleKey[] = Object.freeze([
   'SENSOR_INT_A3',
 ]);
 
-/** The bitmap mask for one rule key; 0 for `'EXG'`, which owns no single bit. */
+/**
+ * The derived-sensor bit of the GSR+ board's PPG (DEV-1799): derived-sensor
+ * byte 0 bit 2, `PPG_12_13` in the Java driver's `SensorPPG`, the bit
+ * shimmer-host-core's `ppg` sets. With it set, the internal ADC line under it
+ * is the PPG's input, not an ADC channel of its own.
+ */
+export const DERIVED_PPG_BIT = 0x04;
+
+/**
+ * The internal ADC lines the GSR+ board's PPG can be on: Shimmer3 A12 or A13,
+ * Shimmer3R A0 or A1 (`SENSOR_INT_A0`, `SENSOR_INT_A1`). The Java driver's
+ * default is A13 (`mPpgAdcSelectionGsrBoard`).
+ */
+export const PPG_INPUT_KEYS: readonly SensorBitmapShimmer3Key[] = Object.freeze([
+  'SENSOR_INT_A0',
+  'SENSOR_INT_A1',
+]);
+
+/** The input a PPG turned on goes to when none is on: A13 (Shimmer3R A1). */
+export const PPG_DEFAULT_INPUT: SensorBitmapShimmer3Key = 'SENSOR_INT_A1';
+
+const PPG_INPUT_MASK = SensorBitmapShimmer3.SENSOR_INT_A0 | SensorBitmapShimmer3.SENSOR_INT_A1;
+
+/**
+ * The bitmap mask for one rule key: the four ExG bits for `'EXG'`, which owns
+ * no single bit, and the two input lines for `'PPG'`, which is on only with
+ * {@link DERIVED_PPG_BIT} set as well.
+ */
 export function sensorRuleMask(key: SensorRuleKey): number {
-  return key === 'EXG' ? EXG_ANY_MASK : SensorBitmapShimmer3[key];
+  if (key === 'EXG') return EXG_ANY_MASK;
+  if (key === 'PPG') return PPG_INPUT_MASK;
+  return SensorBitmapShimmer3[key];
+}
+
+const toBigInt = (v: bigint | number | null | undefined): bigint =>
+  typeof v === 'bigint' ? v : BigInt(Math.max(0, Math.trunc(v ?? 0)));
+
+/** Whether the PPG is on: its derived bit, and one of its input lines. */
+function ppgOn(enabledSensors: number, derivedSensors: bigint): boolean {
+  return (
+    (derivedSensors & BigInt(DERIVED_PPG_BIT)) !== 0n && (enabledSensors & PPG_INPUT_MASK) !== 0
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +249,45 @@ const CONFLICT_PAIRS: readonly ConflictPair[] = Object.freeze([
     firmware: false,
     shares: 'one ADC input (Shimmer3 A13, Shimmer3R A1)',
   },
+
+  // --- The GSR+ board's PPG (DEV-1799), SensorPPG's conflict lists: the two
+  // lines it can be on, the GSR+ board's other two, and the other boards.
+  {
+    a: 'PPG',
+    b: 'SENSOR_INT_A0',
+    firmware: false,
+    shares: 'its input lines (Shimmer3 A12 and A13, Shimmer3R A0 and A1)',
+  },
+  {
+    a: 'PPG',
+    b: 'SENSOR_INT_A1',
+    firmware: false,
+    shares: 'its input lines (Shimmer3 A12 and A13, Shimmer3R A0 and A1)',
+  },
+  {
+    a: 'PPG',
+    b: 'SENSOR_INT_A2',
+    firmware: false,
+    shares: 'the GSR+ board’s own ADC lines',
+  },
+  {
+    a: 'PPG',
+    b: 'SENSOR_INT_A3',
+    firmware: false,
+    shares: 'the GSR+ board’s own ADC lines',
+  },
+  {
+    a: 'PPG',
+    b: 'EXG',
+    firmware: false,
+    shares: 'the expansion connector — they are different boards',
+  },
+  {
+    a: 'PPG',
+    b: 'SENSOR_BRIDGE_AMP',
+    firmware: false,
+    shares: 'the expansion connector — they are different boards',
+  },
 ]);
 
 /** Conflicts for one key, resolved from the symmetric pair table. */
@@ -255,6 +335,8 @@ const EXP_POWER_REQUIRED: ReadonlySet<SensorRuleKey> = new Set<SensorRuleKey>([
   'SENSOR_GSR',
   'SENSOR_BRIDGE_AMP',
   'EXG',
+  // SensorPPG: the GSR+ board's PPG needs the rail as GSR does (DEV-1799).
+  'PPG',
 ]);
 
 /** Whether this sensor needs the expansion rail. */
@@ -279,6 +361,8 @@ export const SR_BOARD = Object.freeze({
   EXG_UNIFIED: 47,
   PROTO3_MINI: 36,
   PROTO3_DELUXE: 38,
+  /** The ADXL377 200 g accelerometer board, which brings its lines out on internal ADCs. */
+  ACCEL_200G: 44,
   IMU: 31,
 });
 
@@ -364,6 +448,32 @@ const SHIMMER3_NO_ALT_SENSORS =
   'the Java driver and Consensys offer it on a Shimmer4 only, and turn it off on a Shimmer3';
 
 /**
+ * Shimmer3 A12 and A13, Shimmer3R A0 and A1 (`SENSOR_INT_A0`, `SENSOR_INT_A1`):
+ * the Proto3 boards, the GSR+ board (where the PPG sits on them) and the 200 g
+ * board; not the bridge amplifier or ExG boards.
+ */
+const INT_A12_A13_RULE: HardwareRule = Object.freeze({
+  boards: [
+    SR_BOARD.PROTO3_MINI,
+    SR_BOARD.PROTO3_DELUXE,
+    SR_BOARD.GSR,
+    SR_BOARD.GSR_UNIFIED,
+    SR_BOARD.ACCEL_200G,
+  ],
+  boardsByGeneration: {
+    shimmer3r: [SR_BOARD.PROTO3_DELUXE, SR_BOARD.GSR, SR_BOARD.GSR_UNIFIED, SR_BOARD.ACCEL_200G],
+  },
+  minRevisionByGeneration: {
+    shimmer3r: { [SR_BOARD.PROTO3_DELUXE]: 3, [SR_BOARD.GSR_UNIFIED]: 3 },
+  },
+  generations: ['shimmer3', 'shimmer3r'],
+  gate: 'block',
+  needs:
+    'a Proto3, GSR+ or 200 g accelerometer board (SR36, SR38, SR14, SR48 or SR44 on a ' +
+    'Shimmer3; SR38-3, SR14, SR48-3 or SR44 on a Shimmer3R)',
+} as HardwareRule);
+
+/**
  * What board and platform each sensor needs.
  *
  * Drawn from the Java driver's `mListOfCompatibleVersionInfo`
@@ -372,12 +482,14 @@ const SHIMMER3_NO_ALT_SENSORS =
  * `sensorMapCheckandCorrectHwDependencies` (`ShimmerDevice.java:2538-2551`)
  * enforces by disabling anything incompatible.
  *
- * The gate differs on purpose. A `'block'` sensor is one whose front end is
- * simply absent on the wrong board, so the channel would stream noise. The
- * internal ADC lines only `'warn'`: Java's per-line lists are
- * board-revision-specific and name boards this SDK's SR table does not carry
- * (the 200 g accelerometer, for one), so refusing on an incomplete table would
- * reject configurations that work.
+ * Every rule here is `'block'`: the front end, or the ADC line, is simply
+ * absent on the wrong board, so the channel would stream noise. The internal
+ * ADC lines were only `'warn'`, on one list shared by all four, until 0.5.47:
+ * they now carry the Java driver's list for each line
+ * (`listOfCompatibleVersionInfoIntExpA1`, `A12`, `A13`, `A14` and the
+ * Shimmer3R's `A10`, `A15`, `A16`, `A17`), which name the 200 g accelerometer
+ * board (SR44) too, and shimmer-host-core's `INT_A1_BOARDS`, `INT_A12_BOARDS`
+ * and `INT_A14_BOARDS` agree (DEV-1799).
  *
  * A sensor absent from this table has no hardware requirement.
  */
@@ -436,25 +548,51 @@ const HARDWARE_RULES: Readonly<Partial<Record<SensorRuleKey, HardwareRule>>> = O
     gate: 'block',
     needs: 'an ECG/EMG board (SR37 or SR47 on a Shimmer3, SR47 on a Shimmer3R)',
   },
-  SENSOR_INT_A0: {
-    boards: [
-      SR_BOARD.GSR,
-      SR_BOARD.GSR_UNIFIED,
-      SR_BOARD.PROTO3_MINI,
-      SR_BOARD.PROTO3_DELUXE,
-      SR_BOARD.BRIDGE_AMP,
-      SR_BOARD.BRIDGE_AMP_UNIFIED,
-    ],
+  // The internal ADC lines, each with the Java driver's own list (DEV-1799). A
+  // Shimmer3R takes the Proto3 Deluxe and the GSR+ boards from revision 3, as
+  // the other unified boards.
+  SENSOR_INT_A3: {
+    // Shimmer3 A1, Shimmer3R A3: the Proto3 boards and the 200 g board.
+    boards: [SR_BOARD.PROTO3_MINI, SR_BOARD.PROTO3_DELUXE, SR_BOARD.ACCEL_200G],
+    boardsByGeneration: {
+      shimmer3: [SR_BOARD.PROTO3_MINI, SR_BOARD.PROTO3_DELUXE],
+      shimmer3r: [SR_BOARD.PROTO3_DELUXE, SR_BOARD.ACCEL_200G],
+    },
+    minRevisionByGeneration: { shimmer3r: { [SR_BOARD.PROTO3_DELUXE]: 3 } },
     generations: ['shimmer3', 'shimmer3r'],
-    gate: 'warn',
-    needs: 'a board with the internal expansion connector',
+    gate: 'block',
+    needs:
+      'a Proto3 board (SR36 or SR38 on a Shimmer3, SR38-3 or later on a Shimmer3R) or, on a ' +
+      'Shimmer3R, the 200 g accelerometer board (SR44)',
+  },
+  SENSOR_INT_A0: INT_A12_A13_RULE,
+  SENSOR_INT_A1: INT_A12_A13_RULE,
+  SENSOR_INT_A2: {
+    // Shimmer3 A14, Shimmer3R A2: the Proto3 boards and the 200 g board, not
+    // the GSR+ board, which uses the line itself.
+    boards: [SR_BOARD.PROTO3_MINI, SR_BOARD.PROTO3_DELUXE, SR_BOARD.ACCEL_200G],
+    boardsByGeneration: {
+      shimmer3r: [SR_BOARD.PROTO3_DELUXE, SR_BOARD.ACCEL_200G],
+    },
+    minRevisionByGeneration: { shimmer3r: { [SR_BOARD.PROTO3_DELUXE]: 3 } },
+    generations: ['shimmer3', 'shimmer3r'],
+    gate: 'block',
+    needs:
+      'a Proto3 board or the 200 g accelerometer board (SR36, SR38 or SR44 on a Shimmer3; ' +
+      'SR38-3 or later, or SR44, on a Shimmer3R)',
+  },
+  PPG: {
+    // SensorPPG: the GSR+ board, on either generation; on a Shimmer3R, SR14 or
+    // SR48 from revision 3, as shimmer-host-core's GSR_BOARDS (DEV-1799).
+    boards: [SR_BOARD.GSR, SR_BOARD.GSR_UNIFIED],
+    minRevisionByGeneration: { shimmer3r: { [SR_BOARD.GSR_UNIFIED]: 3 } },
+    generations: ['shimmer3', 'shimmer3r'],
+    gate: 'block',
+    needs: 'a GSR+ board (SR14 or SR48; SR48-3 or later on a Shimmer3R)',
   },
 });
 
-// The three remaining internal ADC lines share A0's rule.
-const INT_ADC_RULE = HARDWARE_RULES.SENSOR_INT_A0!;
-const hardwareRuleFor = (key: SensorRuleKey): HardwareRule | undefined =>
-  INTERNAL_ADC_KEYS.includes(key) ? INT_ADC_RULE : HARDWARE_RULES[key];
+const hardwareRuleFor = (key: SensorRuleKey): HardwareRule | undefined => HARDWARE_RULES[key];
 
 // ---------------------------------------------------------------------------
 // State and results
@@ -494,6 +632,13 @@ export interface SensorRuleState {
   boardRev?: number | null;
   /** The fitted board's special revision (`SR48-7-1` is 1); `null` reads as 0. */
   specialRev?: number | null;
+  /**
+   * The derived-sensor bits (`InfoMemDeviceConfig.derivedSensors`), for the
+   * GSR+ board's PPG: {@link DERIVED_PPG_BIT} with an internal ADC line under
+   * it is `'PPG'`, and that line is its input rather than an ADC channel.
+   * Absent reads as 0, so no PPG.
+   */
+  derivedSensors?: bigint | number | null;
 }
 
 /** One change a rule made, or would make. */
@@ -520,7 +665,13 @@ export interface SensorRuleViolation {
 export interface SensorRuleCheck {
   violations: SensorRuleViolation[];
   /** The nearest configuration that breaks no rule. */
-  derivations: { enabledSensors: number; expPower: 0 | 1 | null; exgOff: boolean };
+  derivations: {
+    enabledSensors: number;
+    expPower: 0 | 1 | null;
+    exgOff: boolean;
+    /** The derived-sensor bits, {@link DERIVED_PPG_BIT} cleared if the PPG was turned off. */
+    derivedSensors: bigint;
+  };
   /** How to get from the given state to {@link derivations}. */
   changes: SensorRuleChange[];
 }
@@ -528,6 +679,11 @@ export interface SensorRuleCheck {
 /** What {@link applySensorToggle} produced. */
 export interface SensorToggleResult {
   enabledSensors: number;
+  /**
+   * The derived-sensor bits, with {@link DERIVED_PPG_BIT} set or cleared where
+   * the PPG went on or off; the others as given.
+   */
+  derivedSensors: bigint;
   expPower: 0 | 1 | null;
   /** True when the ExG front end was turned off, so a host resets its mode control. */
   exgOff: boolean;
@@ -585,6 +741,7 @@ const GENERATION_LABELS: Readonly<
 
 const BASE_LABELS: Readonly<Partial<Record<SensorRuleKey, string>>> = Object.freeze({
   EXG: 'ExG',
+  PPG: 'PPG',
   SENSOR_GSR: 'GSR',
   SENSOR_BRIDGE_AMP: 'Bridge amplifier',
   SENSOR_A_ACCEL: 'Low-noise accelerometer',
@@ -620,6 +777,19 @@ export function sensorRuleLabel(key: SensorRuleKey, generation?: ShimmerGenerati
 const isOn = (mask: number, key: SensorRuleKey): boolean => (mask & sensorRuleMask(key)) !== 0;
 
 /**
+ * Whether a key is on in a bitmap, with the PPG's derived bit: `'PPG'` needs
+ * it, and an input line under a PPG is the PPG's, not an ADC channel's
+ * (`handleSpecCasesBeforeSensorMapUpdatePerSensor`). `'EXG'` is the caller's.
+ */
+function keyOn(mask: number, derived: bigint, key: SensorRuleKey): boolean {
+  if (key === 'PPG') return ppgOn(mask, derived);
+  if (PPG_INPUT_KEYS.includes(key as SensorBitmapShimmer3Key) && ppgOn(mask, derived)) {
+    return false;
+  }
+  return isOn(mask, key);
+}
+
+/**
  * Is the ExG front end enabled?
  *
  * A host that owns an ExG mode control is the authority — its selection is what
@@ -638,12 +808,14 @@ function exgEnabled(state: SensorRuleState): boolean {
 
 const enabledKeys = (state: SensorRuleState): SensorRuleKey[] => {
   const keys: SensorRuleKey[] = [];
+  const derived = toBigInt(state.derivedSensors);
   for (const key of Object.keys(SensorBitmapShimmer3) as SensorBitmapShimmer3Key[]) {
     // The ExG bits are spoken for by the 'EXG' key.
     if (sensorRuleMask(key) & EXG_ANY_MASK) continue;
-    if (isOn(state.enabledSensors, key)) keys.push(key);
+    if (keyOn(state.enabledSensors, derived, key)) keys.push(key);
   }
   if (exgEnabled(state)) keys.push('EXG');
+  if (ppgOn(state.enabledSensors, derived)) keys.push('PPG');
   return keys;
 };
 
@@ -656,13 +828,21 @@ const enabledKeys = (state: SensorRuleState): SensorRuleKey[] => {
  * is deliberate in the Java driver — the internal ADC lines can be wired to
  * something that needs power without the driver knowing — so `null` in means
  * `null` out.
+ *
+ * Pass `derivedSensors` for the GSR+ board's PPG, which needs the rail
+ * (DEV-1799); without it, a PPG's input line counts as an internal ADC.
  */
 export function deriveExpPower(
   enabledSensors: number,
   exgOn: boolean,
   current: 0 | 1 | null | undefined,
+  derivedSensors?: bigint | number | null,
 ): 0 | 1 | null {
-  const state: SensorRuleState = { enabledSensors, exgMode: exgOn ? 'on' : 'off' };
+  const state: SensorRuleState = {
+    enabledSensors,
+    exgMode: exgOn ? 'on' : 'off',
+    derivedSensors,
+  };
   for (const key of enabledKeys(state)) {
     if (requiresExpansionPower(key)) return 1;
   }
@@ -702,9 +882,7 @@ export function sensorAvailability(key: SensorRuleKey, state: SensorRuleState): 
    * sensor's list of compatible boards (ShimmerDevice.isVerCompatibleWithAnyOf),
    * so sensorMapCheckandCorrectHwDependencies turns GSR, ExG, the bridge
    * amplifier and the internal ADC lines off; shimmer-host-core does the same
-   * (sensor_rules.rs, `fitted`). The ADC lines are blocked here too, not only
-   * warned about: their usual 'warn' covers a real board this table does not
-   * list, which a blank page is not.
+   * (sensor_rules.rs, `fitted`). The ADC lines are blocked here too.
    *
    * Only once the device has said what it is: with the generation unknown as
    * well, nothing has been read yet, and a host editing a configuration with no
@@ -754,15 +932,18 @@ export function describeSensorRules(
   key: SensorRuleKey,
   generation?: ShimmerGeneration | null,
 ): SensorRuleDescription {
-  if (key !== 'EXG' && !(key in SensorBitmapShimmer3)) {
-    throw new RangeError(`Unknown sensor rule key: ${String(key)}`);
-  }
+  assertRuleKey(key);
   const label = sensorRuleLabel(key, generation);
   const conflicts = sensorConflicts(key);
   const rule = hardwareRuleFor(key);
   const bit = sensorRuleMask(key);
 
-  const lines: string[] = [`${label} — bitmap 0x${bit.toString(16).padStart(6, '0')}`];
+  const lines: string[] = [
+    key === 'PPG'
+      ? `${label} — derived-sensor bit 0x${DERIVED_PPG_BIT.toString(16).padStart(2, '0')}, ` +
+        `on ${PPG_INPUT_KEYS.map((k) => sensorRuleLabel(k, generation)).join(' or ')}`
+      : `${label} — bitmap 0x${bit.toString(16).padStart(6, '0')}`,
+  ];
   if (conflicts.length) {
     lines.push(
       'Cannot be enabled with: ' +
@@ -796,6 +977,14 @@ export function describeSensorRules(
 
 const clearKey = (mask: number, key: SensorRuleKey): number => mask & ~sensorRuleMask(key);
 
+const PPG_DERIVED = BigInt(DERIVED_PPG_BIT);
+
+function assertRuleKey(key: SensorRuleKey): void {
+  if (key !== 'EXG' && key !== 'PPG' && !(key in SensorBitmapShimmer3)) {
+    throw new RangeError(`Unknown sensor rule key: ${String(key)}`);
+  }
+}
+
 /**
  * Enable or disable one sensor, correcting whatever that breaks.
  *
@@ -814,20 +1003,30 @@ export function applySensorToggle(
   key: SensorRuleKey,
   enabled: boolean,
 ): SensorToggleResult {
-  if (key !== 'EXG' && !(key in SensorBitmapShimmer3)) {
-    throw new RangeError(`Unknown sensor rule key: ${String(key)}`);
-  }
+  assertRuleKey(key);
   const changes: SensorRuleChange[] = [];
   let mask = state.enabledSensors;
+  let derived = toBigInt(state.derivedSensors);
   let exgOff = false;
   const label = sensorRuleLabel(key, state.generation);
+  // The PPG's input, kept when it is already on: the one it is on, else A13.
+  const ppgInput: SensorBitmapShimmer3Key =
+    PPG_INPUT_KEYS.find((k) => ppgOn(mask, derived) && isOn(mask, k)) ?? PPG_DEFAULT_INPUT;
 
   if (enabled) {
     for (const c of sensorConflicts(key)) {
       const on =
-        c.key === 'EXG' ? exgEnabled({ ...state, enabledSensors: mask }) : isOn(mask, c.key);
+        c.key === 'EXG'
+          ? exgEnabled({ ...state, enabledSensors: mask })
+          : keyOn(mask, derived, c.key);
       if (!on) continue;
-      mask = clearKey(mask, c.key);
+      if (c.key === 'PPG') {
+        // A PPG going off takes its input line and its derived bit with it.
+        mask &= ~PPG_INPUT_MASK;
+        derived &= ~PPG_DERIVED;
+      } else {
+        mask = clearKey(mask, c.key);
+      }
       if (c.key === 'EXG') exgOff = true;
       const other = sensorRuleLabel(c.key, state.generation);
       changes.push({
@@ -842,26 +1041,43 @@ export function applySensorToggle(
     }
   }
 
-  // 'EXG' owns no single bit: a host ORs in the width bits its preset chose.
-  if (key !== 'EXG') {
+  if (key === 'PPG') {
+    // ShimmerObject.handleSpecCasesBeforeSetSensorState: the PPG turns its input.
+    if (enabled) {
+      mask |= SensorBitmapShimmer3[ppgInput];
+      derived |= PPG_DERIVED;
+    } else {
+      if (ppgOn(mask, derived)) mask &= ~SensorBitmapShimmer3[ppgInput];
+      derived &= ~PPG_DERIVED;
+    }
+  } else if (key === 'EXG') {
+    // 'EXG' owns no single bit: a host ORs in the width bits its preset chose.
+    if (!enabled) {
+      mask = clearKey(mask, 'EXG');
+      exgOff = true;
+    }
+  } else if (
+    !enabled &&
+    PPG_INPUT_KEYS.includes(key as SensorBitmapShimmer3Key) &&
+    ppgOn(mask, derived)
+  ) {
+    // The line under a PPG is the PPG's input, not an ADC channel to turn off.
+  } else {
     mask = enabled ? mask | sensorRuleMask(key) : clearKey(mask, key);
-  } else if (!enabled) {
-    mask = clearKey(mask, 'EXG');
-    exgOff = true;
   }
 
   const exgOn = key === 'EXG' ? enabled : exgEnabled({ ...state, enabledSensors: mask });
-  const expPower = deriveExpPower(mask, exgOn, state.expPower);
+  const expPower = deriveExpPower(mask, exgOn, state.expPower, derived);
   if (expPower !== (state.expPower ?? null)) {
     changes.push({
       key: 'expPower',
       from: state.expPower ?? 0,
       to: expPower ?? 0,
-      reason: expPowerReason(expPower, mask, exgOn, state),
+      reason: expPowerReason(expPower, mask, exgOn, { ...state, derivedSensors: derived }),
     });
   }
 
-  return { enabledSensors: mask, expPower, exgOff, exgOn, changes };
+  return { enabledSensors: mask, derivedSensors: derived, expPower, exgOff, exgOn, changes };
 }
 
 function expPowerReason(
@@ -931,19 +1147,25 @@ export function checkSensorRules(state: SensorRuleState): SensorRuleCheck {
   const violations: SensorRuleViolation[] = [];
   const changes: SensorRuleChange[] = [];
   let mask = state.enabledSensors;
+  let derived = toBigInt(state.derivedSensors);
   let exgOn = exgEnabled(state);
   let exgOff = false;
 
   const drop = (key: SensorRuleKey, reason: string) => {
-    mask = clearKey(mask, key);
+    if (key === 'PPG') {
+      // The PPG's input line and derived bit go with it.
+      mask &= ~PPG_INPUT_MASK;
+      derived &= ~PPG_DERIVED;
+    } else {
+      mask = clearKey(mask, key);
+    }
     if (key === 'EXG') {
       exgOn = false;
       exgOff = true;
     }
     changes.push({ key, from: 1, to: 0, reason });
   };
-  const on = (key: SensorRuleKey): boolean =>
-    key === 'EXG' ? exgOn : isOn(mask, key) && (mask & sensorRuleMask(key)) !== 0;
+  const on = (key: SensorRuleKey): boolean => (key === 'EXG' ? exgOn : keyOn(mask, derived, key));
 
   // --- hardware and generation, first: a sensor the board does not have
   // cannot be part of any other rule's resolution.
@@ -1020,20 +1242,22 @@ export function checkSensorRules(state: SensorRuleState): SensorRuleCheck {
   }
 
   // --- expansion power
-  const expPower = deriveExpPower(mask, exgOn, state.expPower);
+  const expPower = deriveExpPower(mask, exgOn, state.expPower, derived);
   const currentExpPower = state.expPower ?? null;
   if (expPower !== currentExpPower) {
-    const needing = enabledKeys({ ...state, enabledSensors: mask, exgMode: exgOn ? 'on' : 'off' })
+    const now: SensorRuleState = {
+      ...state,
+      enabledSensors: mask,
+      derivedSensors: derived,
+      exgMode: exgOn ? 'on' : 'off',
+    };
+    const needing = enabledKeys(now)
       .filter(requiresExpansionPower)
       .map((k) => sensorRuleLabel(k, state.generation));
     if (expPower === 1 && currentExpPower === 0) {
       violations.push({
         kind: 'expPower',
-        sensors: needing.length
-          ? (enabledKeys({ ...state, enabledSensors: mask, exgMode: exgOn ? 'on' : 'off' }).filter(
-              requiresExpansionPower,
-            ) as SensorRuleKey[])
-          : [],
+        sensors: needing.length ? enabledKeys(now).filter(requiresExpansionPower) : [],
         enforcedBy: 'host',
         message:
           `${needing.join(' and ')} ${needing.length > 1 ? 'are' : 'is'} enabled but ` +
@@ -1045,13 +1269,97 @@ export function checkSensorRules(state: SensorRuleState): SensorRuleCheck {
       key: 'expPower',
       from: currentExpPower ?? 0,
       to: expPower ?? 0,
-      reason: expPowerReason(expPower, mask, exgOn, state),
+      reason: expPowerReason(expPower, mask, exgOn, now),
     });
   }
 
   return {
     violations,
-    derivations: { enabledSensors: mask, expPower, exgOff },
+    derivations: { enabledSensors: mask, expPower, exgOff, derivedSensors: derived },
     changes,
   };
+}
+
+// ---------------------------------------------------------------------------
+// An InfoMem image
+// ---------------------------------------------------------------------------
+
+/** The fitted hardware, for the rules that read an image. */
+export type SensorRuleHardware = Pick<
+  SensorRuleState,
+  'generation' | 'boardId' | 'boardRev' | 'specialRev'
+>;
+
+/**
+ * The rule state an InfoMem image holds: its enabled-sensor bitmap (bytes
+ * 3-5), its derived-sensor bits (from `layout.idxDerivedSensors0`, the PPG's
+ * among them) and its expansion-power bit (ConfigSetupByte3 bit 0), with the
+ * hardware the host gives.
+ */
+export function sensorRuleStateFromImage(
+  image: ArrayLike<number>,
+  layout: InfoMemLayout,
+  hardware: SensorRuleHardware = {},
+): SensorRuleState {
+  const byte = (at: number) => (image[at] ?? 0) & 0xff;
+  const enabledSensors =
+    byte(layout.idxSensors0) | (byte(layout.idxSensors1) << 8) | (byte(layout.idxSensors2) << 16);
+  let derivedSensors = 0n;
+  const derivedAt = [
+    layout.idxDerivedSensors0,
+    layout.idxDerivedSensors1,
+    layout.idxDerivedSensors2,
+  ];
+  derivedAt.forEach((at, i) => {
+    // An offset of 0 means the firmware has no such byte.
+    if (at > 0) derivedSensors |= BigInt(byte(at)) << BigInt(8 * i);
+  });
+  const expPower = ((byte(layout.idxConfigSetupByte3) >> BIT_SHIFT.EXP_POWER) & 1) as 0 | 1;
+  return { ...hardware, enabledSensors, derivedSensors, expPower };
+}
+
+/**
+ * Re-derive the expansion-power bit of an image, in place (DEV-1799), as the
+ * Java driver does at every configuration write
+ * (`ShimmerDevice.checkIfInternalExpBrdPowerIsNeeded`): on while GSR, the
+ * bridge amplifier, ExG or the GSR+ board's PPG is on; left as it is while
+ * only an internal ADC line is, which may be wired to something that needs it;
+ * otherwise off.
+ *
+ * A host calls it before it writes, as it calls `applyTcxoRule`, so that an
+ * edit made anywhere (a sensor ticked, an ExG mode chosen, a board's sensors
+ * read back) leaves the rail as the Java driver and shimmer-host-core would.
+ *
+ * With `hardware` given, only the sensors the board carries count, as the
+ * driver turns the others off before it decides; without it, every enabled
+ * sensor does.
+ *
+ * @returns the offset of ConfigSetupByte3 if the bit changed, else empty
+ */
+export function applyExpansionPowerRule(
+  image: Uint8Array,
+  layout: InfoMemLayout,
+  hardware?: SensorRuleHardware,
+): number[] {
+  const state = sensorRuleStateFromImage(image, layout, hardware ?? {});
+  let mask = state.enabledSensors;
+  let derived = toBigInt(state.derivedSensors);
+  let exgOn = exgEnabled(state);
+  if (hardware) {
+    for (const key of enabledKeys(state)) {
+      const a = sensorAvailability(key, state);
+      if (a.available || a.gate !== 'block') continue;
+      if (key === 'EXG') exgOn = false;
+      else if (key === 'PPG') {
+        mask &= ~PPG_INPUT_MASK;
+        derived &= ~PPG_DERIVED;
+      } else mask = clearKey(mask, key);
+    }
+  }
+  const next = deriveExpPower(mask, exgOn, state.expPower, derived);
+  if (next === null || next === state.expPower) return [];
+  const at = layout.idxConfigSetupByte3;
+  const bit = 1 << BIT_SHIFT.EXP_POWER;
+  image[at] = (next ? image[at] | bit : image[at] & ~bit) & 0xff;
+  return [at];
 }

@@ -241,6 +241,9 @@ function emptyConfig(raw: Uint8Array): InfoMemDeviceConfig {
       singleTouch: false,
       tcxo: false,
       disableBluetooth: false,
+      showErrorLedsRtc: false,
+      showErrorLedsSd: false,
+      lowBatteryAutoStop: false,
     },
     buttonLogMode: 0,
     audioMode: 0,
@@ -336,6 +339,13 @@ export function parseInfoMem(bytes: Uint8Array, ctx: InfoMemContext): InfoMemDev
     layout.supportsSdLogSync && bit(cfg0, BIT_SHIFT.MASTER_SHIMMER, MASK.ONE_BIT) === 1;
   const singleTouch =
     layout.supportsSdLogSync && bit(cfg1, BIT_SHIFT.SINGLE_TOUCH, MASK.ONE_BIT) === 1;
+  // DEV-1799: on the firmware that has each, as ConfigByteLayoutShimmer3's
+  // masks and configOptionLowPowerAutoStop gate them.
+  const flag = (at: number | undefined, shift: number): boolean =>
+    at !== undefined && bit(raw[at] & 0xff, shift, MASK.ONE_BIT) === 1;
+  const showErrorLedsRtc = flag(layout.idxShowErrorLedsRtc, BIT_SHIFT.SHOW_ERROR_LEDS_RTC);
+  const showErrorLedsSd = flag(layout.idxShowErrorLedsSd, BIT_SHIFT.SHOW_ERROR_LEDS_SD);
+  const lowBatteryAutoStop = flag(layout.idxLowBatteryAutoStop, BIT_SHIFT.LOW_BATTERY_AUTO_STOP);
   const id = layout.supportsSdLogSync ? raw[layout.idxSDMyTrialID] & 0xff : 0;
   const numShimmers = layout.supportsSdLogSync ? raw[layout.idxSDNumOfShimmers] & 0xff : 0;
 
@@ -362,6 +372,9 @@ export function parseInfoMem(bytes: Uint8Array, ctx: InfoMemContext): InfoMemDev
       singleTouch,
       tcxo,
       disableBluetooth,
+      showErrorLedsRtc,
+      showErrorLedsSd,
+      lowBatteryAutoStop,
     },
     buttonLogMode,
     audioMode,

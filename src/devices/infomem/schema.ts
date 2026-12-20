@@ -15,10 +15,13 @@
  *  - No MPL / MPU9150-DMP fields (ConfigSetupByte4/5/6 MPL bits, the three MPL
  *    calibration blocks). They are SDLog-0.7.x-only, are never surfaced in host
  *    UI by product decision, and only need to survive round-trip.
- *  - No SDLog-only or BtStream-only settings (e.g. the showErrorLedsRwc /
- *    showErrorLedsSd bits, whose masks `ConfigByteLayoutShimmer3` zeroes unless
- *    a specific firmware generation is detected, and the `bufferSize` byte that
- *    "FW [is] not using" — ShimmerObject.java:5191).
+ *  - No SDLog-only or BtStream-only settings (e.g. the `bufferSize` byte that
+ *    "FW [is] not using" — ShimmerObject.java:5191). The RTC and SD error-LED
+ *    bits and the low-battery auto-stop are LogAndStream settings too, from
+ *    v0.5.12, v0.7.12 and v0.9.6 on a Shimmer3 and on every Shimmer3R, so they
+ *    are fields here, present where the layout defines their bytes
+ *    (`idxShowErrorLedsRtc`, `idxShowErrorLedsSd`, `idxLowBatteryAutoStop`;
+ *    DEV-1799).
  *  - Sensors0-4 and the derived-channel bitmaps are not fields here: they are
  *    per-channel enable bitmaps driven by the sensor/channel map, not scalar
  *    settings, and belong to a different UI surface.
@@ -41,13 +44,16 @@ import {
   SHIMMER3_BT_BAUD_RATE_OPTIONS,
   SHIMMER3_GSR_RANGE_RESISTANCE_OPTIONS,
   SHIMMER3_LIS2DW12_ACCEL_RATE_HPM_OPTIONS,
+  SHIMMER3_LIS2DW12_ACCEL_RATE_LPM_OPTIONS,
   SHIMMER3_LIS2MDL_MAG_RATE_OPTIONS,
   SHIMMER3_LIS3MDL_ALT_MAG_RANGE_OPTIONS,
   SHIMMER3_LIS3MDL_ALT_MAG_RATE_OPTIONS,
   SHIMMER3_LSM303AH_ACCEL_RANGE_OPTIONS,
   SHIMMER3_LSM303AH_ACCEL_RATE_HR_OPTIONS,
+  SHIMMER3_LSM303AH_ACCEL_RATE_LPM_OPTIONS,
   SHIMMER3_LSM303DLHC_ACCEL_RANGE_OPTIONS,
   SHIMMER3_LSM303DLHC_ACCEL_RATE_HR_OPTIONS,
+  SHIMMER3_LSM303DLHC_ACCEL_RATE_LPM_OPTIONS,
   SHIMMER3_LSM303DLHC_MAG_RANGE_OPTIONS,
   SHIMMER3_LSM303DLHC_MAG_RATE_OPTIONS,
   SHIMMER3_LSM6DSV_ACCEL_GYRO_RATE_OPTIONS,
@@ -236,6 +242,7 @@ export const SHIMMER3_INFOMEM_FIELD_GROUPS: readonly InfoMemFieldGroup[] = Objec
     subgroups: [
       { id: 'sdLogging.startup', title: 'Start-up' },
       { id: 'sdLogging.duration', title: 'Duration' },
+      { id: 'sdLogging.errorLeds', title: 'Error LEDs' },
     ],
   },
   { id: 'trial', title: 'Trial / Experiment' },
@@ -318,7 +325,7 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'wrAccelRate.lsm303dlhc',
     label: 'WR Accel Rate',
-    desc: 'LSM303DLHC rate — ConfigSetupByte0 bits 4-7 (bitShiftLSM303DLHCAccelSamplingRate=4, mask 0x0F). High-resolution list: it skips code 8 (low-power-only 1620Hz), so 1344Hz is code 9. Low-power rates are a separate Java list reached through wrAccelLpm.',
+    desc: 'LSM303DLHC rate — ConfigSetupByte0 bits 4-7 (bitShiftLSM303DLHCAccelSamplingRate=4, mask 0x0F). High-resolution list: it skips code 8 (low-power-only 1620Hz), so 1344Hz is code 9. In low-power mode infoMemFieldsFor offers the low-power list instead (wrAccelLowPower), as the Java driver switches them (SensorLSM303.checkConfigOptionValues).',
     kind: 'bit',
     layoutKey: 'idxConfigSetupByte0',
     shift: 4,
@@ -331,7 +338,7 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'wrAccelRate.lsm303ah',
     label: 'WR Accel Rate',
-    desc: 'LSM303AH (new-IMU Shimmer3) rate — ConfigSetupByte0 bits 4-7.',
+    desc: 'LSM303AH (new-IMU Shimmer3) rate — ConfigSetupByte0 bits 4-7. High-resolution codes are 0-10 and low-power codes 0 and 8-15: infoMemFieldsFor offers the list for the mode (wrAccelLowPower), as the Java driver switches them (SensorLSM303.checkConfigOptionValues).',
     kind: 'bit',
     layoutKey: 'idxConfigSetupByte0',
     shift: 4,
@@ -344,7 +351,7 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
   {
     key: 'wrAccelRate.lis2dw12',
     label: 'WR Accel Rate',
-    desc: 'LIS2DW12 (Shimmer3R) rate — ConfigSetupByte0 bits 4-7 (SensorLIS2DW12.java:428). The labels are the high-performance rates; in a low-power mode code 1 is 1.6 Hz and codes 7-9 deliver only 200 Hz.',
+    desc: 'LIS2DW12 (Shimmer3R) rate — ConfigSetupByte0 bits 4-7 (SensorLIS2DW12.java:428). The labels are the high-performance rates unless infoMemFieldsFor is told the part is in a low-power mode (wrAccelLowPower), where code 1 is 1.6 Hz and codes 7-9 deliver only 200 Hz, as the Java driver switches them (SensorLIS2DW12.checkConfigOptionValues).',
     kind: 'bit',
     layoutKey: 'idxConfigSetupByte0',
     shift: 4,
@@ -712,6 +719,48 @@ export const SHIMMER3_INFOMEM_FIELD_SCHEMA: readonly InfoMemFieldDefinition[] = 
     group: 'sdLogging.duration',
     appliesTo: ALL,
     configKey: 'sd.maxExpLengthMin',
+  },
+  // DEV-1799: three settings the Java driver offers where the firmware has
+  // them, as ConfigByteLayoutShimmer3's masks and configOptionLowPowerAutoStop
+  // gate them. Present only where the layout defines the byte.
+  {
+    key: 'lowBatteryAutoStop',
+    label: 'Stop Logging On Low Battery',
+    desc: 'ExperimentConfig1 bit 0 (bitShiftLowBattStop=0, maskLowBattStop 0x01): stop logging when the battery is low. LogAndStream v0.9.6 or SDLog v0.17.3, so every Shimmer3R (Configuration.Shimmer3.configOptionLowPowerAutoStop).',
+    kind: 'bit',
+    layoutKey: 'idxLowBatteryAutoStop',
+    shift: 0,
+    width: 1,
+    options: ON_OFF,
+    group: 'sdLogging.duration',
+    appliesTo: ALL,
+    configKey: 'trial.lowBatteryAutoStop',
+  },
+  {
+    key: 'showErrorLedsRtc',
+    label: 'RTC Error LEDs',
+    desc: 'ExperimentConfig0 bit 4 (bitShiftShowErrorLedsRwc=4): flash the LEDs when the real-world clock was never set. A Shimmer3R, or a Shimmer3 from LogAndStream v0.5.12 or SDLog v0.11.3 (ConfigByteLayoutShimmer3 maskShowErrorLedsRwc).',
+    kind: 'bit',
+    layoutKey: 'idxShowErrorLedsRtc',
+    shift: 4,
+    width: 1,
+    options: ON_OFF,
+    group: 'sdLogging.errorLeds',
+    appliesTo: ALL,
+    configKey: 'trial.showErrorLedsRtc',
+  },
+  {
+    key: 'showErrorLedsSd',
+    label: 'SD Card Error LEDs',
+    desc: 'ExperimentConfig0 bit 0 (bitShiftShowErrorLedsSd=0): flash the LEDs on an SD card error. A Shimmer3R, or a Shimmer3 from LogAndStream v0.7.12 (ConfigByteLayoutShimmer3 maskShowErrorLedsSd).',
+    kind: 'bit',
+    layoutKey: 'idxShowErrorLedsSd',
+    shift: 0,
+    width: 1,
+    options: ON_OFF,
+    group: 'sdLogging.errorLeds',
+    appliesTo: ALL,
+    configKey: 'trial.showErrorLedsSd',
   },
 
   // ---- Button, logging and TTL input: configuration byte 232 (DEV-971).
@@ -1205,11 +1254,15 @@ export function writeInfoMemFieldValue(
  * Layout keys a layout may leave undefined, because the byte exists only on
  * firmware the device has said it runs: configuration byte 232, which
  * `InfoMemContext.eventChannel` brings in, and byte 233, which
- * `InfoMemContext.audio` does.
+ * `InfoMemContext.audio` does; and the error-LED and low-battery auto-stop
+ * bits of bytes 217 and 218, which the firmware version does (DEV-1799).
  */
 const CONDITIONAL_LAYOUT_KEYS: ReadonlySet<keyof InfoMemLayout> = new Set<keyof InfoMemLayout>([
   'idxButtonLogMode',
   'idxAudioMode',
+  'idxShowErrorLedsRtc',
+  'idxShowErrorLedsSd',
+  'idxLowBatteryAutoStop',
 ]);
 
 /** What {@link infoMemFieldsFor} may be told about the parts fitted. */
@@ -1223,6 +1276,39 @@ export interface InfoMemFieldsForOptions {
    * wider of its two.
    */
   pressureSensor?: PressureSensorKind | null;
+  /**
+   * Whether the wide-range accelerometer is in a low-power mode, which decides
+   * the rates its rate field offers, as the Java driver switches them
+   * (`SensorLSM303.checkConfigOptionValues`,
+   * `SensorLIS2DW12.checkConfigOptionValues`; DEV-1799): an LSM303AH's
+   * low-power codes are 0 and 8-15 and its high-resolution codes 0-10, an
+   * LSM303DLHC's low-power list adds code 8 (1620 Hz) and gives code 9 as
+   * 5376 Hz, and a LIS2DW12's gives each code its low-power rate.
+   * {@link readWrAccelLowPower} reads it from an image. Without it, the
+   * high-resolution (high-performance) list.
+   */
+  wrAccelLowPower?: boolean;
+}
+
+/** The wide-range accel's rate options in a low-power mode, by field key. */
+const WR_ACCEL_RATE_LOW_POWER_OPTIONS: Readonly<Record<string, readonly Shimmer3SensorOption[]>> =
+  Object.freeze({
+    'wrAccelRate.lsm303dlhc': SHIMMER3_LSM303DLHC_ACCEL_RATE_LPM_OPTIONS,
+    'wrAccelRate.lsm303ah': SHIMMER3_LSM303AH_ACCEL_RATE_LPM_OPTIONS,
+    'wrAccelRate.lis2dw12': SHIMMER3_LIS2DW12_ACCEL_RATE_LPM_OPTIONS,
+  });
+
+/**
+ * Whether an image's wide-range accelerometer is in a low-power mode, for
+ * {@link InfoMemFieldsForOptions.wrAccelLowPower}. On a Shimmer3 that is
+ * ConfigSetupByte0 bit 1 (`wrAccelLpm`, Java's `mLowPowerAccelWR`). On a
+ * Shimmer3R it is bit 0 clear: the firmware gives the LIS2DW12
+ * `(bit 0 << 2) | low-power mode`, so with bit 0 clear the part runs a
+ * low-power mode whatever bit 1 says.
+ */
+export function readWrAccelLowPower(image: ArrayLike<number>, layout: InfoMemLayout): boolean {
+  const byte = image[layout.idxConfigSetupByte0] ?? 0;
+  return layout.isShimmer3R ? (byte & 0x01) === 0 : (byte & 0x02) !== 0;
 }
 
 /**
@@ -1276,11 +1362,13 @@ export function infoMemFieldsFor(
       (layout
         ? typeof layout[f.layoutKey] === 'number'
         : !CONDITIONAL_LAYOUT_KEYS.has(f.layoutKey)),
-  ).map((f) =>
-    f.configKey === 'imu.pressureOversampling'
-      ? { ...f, options: PRESSURE_RESOLUTION_OPTIONS[part] }
-      : f,
-  );
+  ).map((f) => {
+    if (f.configKey === 'imu.pressureOversampling') {
+      return { ...f, options: PRESSURE_RESOLUTION_OPTIONS[part] };
+    }
+    const lowPower = opts.wrAccelLowPower ? WR_ACCEL_RATE_LOW_POWER_OPTIONS[f.key] : undefined;
+    return lowPower ? { ...f, options: lowPower } : f;
+  });
 }
 
 /**

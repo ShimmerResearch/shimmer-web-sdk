@@ -81,18 +81,32 @@ describe('rate when the IMU is enabled or disabled', () => {
     expect(deriveLsm6dsvRateOnEnableChange({ enabled: true, samplingRateHz: 102.4 })).toBe(6);
   });
 
-  it('parks a disabled IMU at the low-power rate, as the driver does', () => {
-    // setDefaultLSM6DSVGyroSensorConfig(false) -> setLowPowerGyro(true) -> code 1
+  it('powers the IMU down with the gyro and the low-noise accel both off, as the driver does (DEV-1799)', () => {
+    // setDefaultLSM6DSVGyroSensorConfig(false) -> setLowPowerGyro(true) ->
+    // setLSM6DSVGyroAccelRateFromFreq with neither channel enabled ->
+    // getGyroRateFromFreq(false, ...) -> 0. Before 0.5.47 this gave 1.
     expect(deriveLsm6dsvRateOnEnableChange({ enabled: false, samplingRateHz: 51.2 })).toBe(
-      LSM6DSV_ODR.LOW_POWER,
+      LSM6DSV_ODR.POWER_DOWN,
     );
+  });
+
+  it('keeps the derived rate while either channel stays on, as shimmer-host-core does (DEV-1799)', () => {
+    // The gyro off with the low-noise accel on, and the accel on with the gyro
+    // off: `enabled` is gyro || accel, so both derive, never the low-power 1.
+    for (const hz of [1, 51.2, 102.4, 256, 1024]) {
+      const rate = deriveLsm6dsvRateOnEnableChange({ enabled: true, samplingRateHz: hz });
+      expect(rate, `${hz} Hz`).toBe(
+        deriveLsm6dsvAccelGyroRate({ enabled: true, samplingRateHz: hz }),
+      );
+      expect(rate).not.toBe(LSM6DSV_ODR.LOW_POWER);
+    }
   });
 
   it('round-trips off and back on without stranding the rate', () => {
     // The bench failure was a device left at the disabled-state rate while the
     // sensor bitmap said enabled. Toggling must recover, not persist.
     const off = deriveLsm6dsvRateOnEnableChange({ enabled: false, samplingRateHz: 51.2 });
-    expect(off).toBe(LSM6DSV_ODR.LOW_POWER);
+    expect(off).toBe(LSM6DSV_ODR.POWER_DOWN);
     const on = deriveLsm6dsvRateOnEnableChange({ enabled: true, samplingRateHz: 51.2 });
     expect(on).toBe(5);
   });
@@ -175,16 +189,30 @@ describe('LIS2DW12 wide-range accel rate from the packet rate', () => {
     }
   });
 
-  it('gives what Java gives for every divider a Shimmer can be set to', () => {
+  it('gives what Java gives in high performance for every divider a Shimmer can be set to', () => {
     for (let divider = 1; divider <= 0xffff; divider++) {
       const hz = 32768 / divider;
-      for (const lowPower of [false, true]) {
-        for (const enabled of [false, true]) {
-          const ours = deriveLis2dw12AccelRate({ enabled, samplingRateHz: hz, lowPower });
-          if (ours !== javaGetAccelRateFromFreq(enabled, hz, lowPower)) {
-            expect.fail(`divider ${divider} (${hz} Hz), enabled ${enabled}, lowPower ${lowPower}`);
-          }
+      for (const enabled of [false, true]) {
+        const ours = deriveLis2dw12AccelRate({ enabled, samplingRateHz: hz, lowPower: false });
+        if (ours !== javaGetAccelRateFromFreq(enabled, hz, false)) {
+          expect.fail(`divider ${divider} (${hz} Hz), enabled ${enabled}`);
         }
+      }
+    }
+  });
+
+  it('gives the firmware ladder in low power for every divider (DEV-1799)', () => {
+    // log-and-stream-common ShimConfig_lis2dw12OdrForFreq: the slowest code
+    // that keeps up, at most 200 Hz. shimmer-host-core's
+    // lis2dw12_low_power_rate is the same ladder.
+    const firmware = (hz: number) =>
+      hz <= 1.6 ? 1 : hz <= 12.5 ? 2 : hz <= 25 ? 3 : hz <= 50 ? 4 : hz <= 100 ? 5 : 6;
+    for (let divider = 1; divider <= 0xffff; divider++) {
+      const hz = 32768 / divider;
+      const ours = deriveLis2dw12AccelRate({ enabled: true, samplingRateHz: hz, lowPower: true });
+      if (ours !== firmware(hz)) expect.fail(`divider ${divider} (${hz} Hz): ${ours}`);
+      if (deriveLis2dw12AccelRate({ enabled: false, samplingRateHz: hz, lowPower: true }) !== 0) {
+        expect.fail(`divider ${divider}: a disabled sensor is not powered down`);
       }
     }
   });
@@ -198,12 +226,29 @@ describe('LIS2DW12 wide-range accel rate from the packet rate', () => {
     );
   });
 
-  it('gives Java low-power code 1 (1.6 Hz) whatever the packet rate', () => {
-    for (const hz of [1, 51.2, 256, 1024]) {
-      expect(deriveLis2dw12AccelRate({ enabled: true, samplingRateHz: hz, lowPower: true })).toBe(
-        LIS2DW12_ODR.LOW_POWER,
-      );
+  it('in low power, steps through the firmware ladder rather than the 1.6 Hz Java gives (DEV-1799)', () => {
+    const cases: [number, number][] = [
+      [1, 1], // 1.6 Hz
+      [1.6, 1],
+      [2, 2], // 12.5 Hz
+      [12.5, 2],
+      [12.8, 3], // 25 Hz
+      [25.6, 4], // 50 Hz
+      [51.2, 5], // 100 Hz
+      [100, 5],
+      [102.4, 6], // 200 Hz, the most a low-power mode delivers
+      [256, 6],
+      [1024, 6],
+    ];
+    for (const [hz, code] of cases) {
+      expect(
+        deriveLis2dw12AccelRate({ enabled: true, samplingRateHz: hz, lowPower: true }),
+        `${hz} Hz`,
+      ).toBe(code);
     }
+    expect(deriveLis2dw12AccelRate({ enabled: true, samplingRateHz: 1, lowPower: true })).toBe(
+      LIS2DW12_ODR.LOW_POWER,
+    );
   });
 
   it('refuses to guess from an unusable rate, as the LSM6DSV port does', () => {

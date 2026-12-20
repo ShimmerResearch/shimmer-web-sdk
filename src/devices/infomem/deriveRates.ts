@@ -83,29 +83,33 @@ export function deriveLsm6dsvAccelGyroRate(opts: {
 }
 
 /**
- * The rate to store when the IMU's enabled state has just changed, mirroring
- * `setDefaultLSM6DSVGyroSensorConfig`: enabling clears low-power, disabling
- * sets it.
+ * The rate to store when the gyro or the low-noise accelerometer has just been
+ * turned on or off. The two share this one rate, so pass whether **either** is
+ * on once the change is applied.
  *
- * Disabling therefore parks the sensor at 1.875 Hz rather than powering it
- * down, which is what Java does and is the state that stranded a device when
- * something later enabled the channel without re-deriving. Enabling is the only
- * thing that clears it.
+ * - **Either on:** the rate for the packet rate, out of low-power mode, as
+ *   `setDefaultLSM6DSVGyroSensorConfig(true)` leaves it. That includes the gyro
+ *   turned off while the low-noise accelerometer stays on: Java would put the
+ *   LSM6DSV in its low-power mode there (code 1, 1.875 Hz), which repeats each
+ *   reading about 27 times at 51.2 Hz on firmware before LogAndStream
+ *   v1.01.014. shimmer-host-core keeps the derived rate too.
+ * - **Both off:** power-down (code 0). Java's `setLowPowerGyro(true)` re-derives
+ *   with neither channel enabled (`setLSM6DSVGyroAccelRateFromFreq`), which
+ *   `getGyroRateFromFreq` answers with 0. Before 0.5.47 this gave 1.
  *
- * @param opts.enabled the state being applied
+ * @param opts.enabled whether the gyro or the low-noise accelerometer is on
+ *   once the change is applied
  * @param opts.samplingRateHz the configured packet rate
  */
 export function deriveLsm6dsvRateOnEnableChange(opts: {
   enabled: boolean;
   samplingRateHz: number;
 }): number {
-  return opts.enabled
-    ? deriveLsm6dsvAccelGyroRate({
-        enabled: true,
-        samplingRateHz: opts.samplingRateHz,
-        lowPower: false,
-      })
-    : LSM6DSV_ODR.LOW_POWER;
+  return deriveLsm6dsvAccelGyroRate({
+    enabled: opts.enabled,
+    samplingRateHz: opts.samplingRateHz,
+    lowPower: false,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -137,9 +141,10 @@ export const LIS2DW12_ODR = Object.freeze({
   POWER_DOWN: 0,
   /**
    * `LIS2DW12_XL_ODR_1Hz6_LP_ONLY`: 1.6 Hz in a low-power mode, 12.5 Hz in high
-   * performance. Java's ladder gives it for `freq <= 12.5` (high performance,
-   * where it really is 12.5 Hz) and for every rate when low-power is asked for
-   * (where it is 1.6 Hz).
+   * performance. The high-performance ladder gives it for `freq <= 12.5`, where
+   * it really is 12.5 Hz, and the low-power ladder for `freq <= 1.6`. Java gave
+   * it for every rate in low-power mode; this SDK follows the firmware there
+   * (see {@link deriveLis2dw12AccelRate}).
    */
   LOW_POWER: 1,
 } as const);
@@ -171,14 +176,38 @@ const LIS2DW12_LADDER: readonly (readonly [number, number])[] = Object.freeze([
 const LIS2DW12_TOP_CODE = 9;
 
 /**
- * The LIS2DW12 ODR code for a packet rate — `getAccelRateFromFreq(isEnabled,
- * freq, isLowPowerMode)`, same inputs, same results.
+ * The firmware's ladder for a low-power mode, as `[maxFreqHz, code]` pairs
+ * (log-and-stream-common `ShimConfig_lis2dw12OdrForFreq`, from LogAndStream
+ * v1.01.014): the slowest code that keeps up with the packet rate. Code 1
+ * (1.6 Hz in these modes) up to 1.6 Hz, then 12.5 Hz (code 2) to 100 Hz
+ * (code 5); above that code 6, the 200 Hz no low-power mode passes.
+ */
+const LIS2DW12_LOW_POWER_LADDER: readonly (readonly [number, number])[] = Object.freeze([
+  [1.6, 1],
+  [12.5, 2],
+  [25, 3],
+  [50, 4],
+  [100, 5],
+]);
+
+/** The fastest low-power code that runs faster than the one below it: 200 Hz. */
+const LIS2DW12_LOW_POWER_TOP_CODE = 6;
+
+/**
+ * The LIS2DW12 ODR code for a packet rate.
+ *
+ * In high performance this is `getAccelRateFromFreq(isEnabled, freq,
+ * isLowPowerMode)`, same inputs, same results. In a low-power mode it is the
+ * firmware's ladder rather than Java's code 1 (DEV-1799, as shimmer-host-core
+ * has it since DEV-1798): Java answers 1.6 Hz whatever the packet rate, which
+ * firmware before LogAndStream v1.01.014 runs as written and later firmware
+ * raises to keep up (`ShimConfig_checkAndCorrectConfig`). So low power gives
+ * code 1 up to 1.6 Hz, 2 up to 12.5 Hz, 3 up to 25, 4 up to 50, 5 up to 100,
+ * else 6 (200 Hz, the most a low-power mode delivers).
  *
  * @param opts.enabled whether the wide-range accelerometer is enabled
  * @param opts.samplingRateHz the configured packet rate
- * @param opts.lowPower Java's `mLowPowerAccelWR`. When set, Java answers code 1
- *   (1.6 Hz in a low-power mode) whatever the packet rate. A host that never
- *   wants a rate below its packet rate passes false
+ * @param opts.lowPower Java's `mLowPowerAccelWR`, ConfigSetupByte0 bit 1
  * @returns the ODR code to store in ConfigSetupByte0 bits 4-7. A non-finite or
  *   non-positive packet rate gives power-down, as
  *   {@link deriveLsm6dsvAccelGyroRate} does, rather than Java's fall-through
@@ -189,13 +218,15 @@ export function deriveLis2dw12AccelRate(opts: {
   lowPower?: boolean;
 }): number {
   if (!opts.enabled) return LIS2DW12_ODR.POWER_DOWN;
-  if (opts.lowPower) return LIS2DW12_ODR.LOW_POWER;
   const hz = opts.samplingRateHz;
   if (!Number.isFinite(hz) || hz <= 0) return LIS2DW12_ODR.POWER_DOWN;
-  for (const [maxHz, code] of LIS2DW12_LADDER) {
+  const [ladder, top] = opts.lowPower
+    ? [LIS2DW12_LOW_POWER_LADDER, LIS2DW12_LOW_POWER_TOP_CODE]
+    : [LIS2DW12_LADDER, LIS2DW12_TOP_CODE];
+  for (const [maxHz, code] of ladder) {
     if (hz <= maxHz) return code;
   }
-  return LIS2DW12_TOP_CODE;
+  return top;
 }
 
 /** The ConfigSetupByte0 fields a LIS2DW12 enable or disable sets. */
@@ -250,6 +281,33 @@ export function deriveLis2dw12ConfigOnEnableChange(opts: {
     range: 0,
     lowPower: true,
     highPerformance: false,
+  };
+}
+
+/**
+ * What to store when the wide-range accelerometer's low-power setting has just
+ * changed — `SensorLIS2DW12.setLowPowerAccelWR(enable)` (DEV-1799): bit 1 to
+ * `lowPower`, bit 0 (high performance) to its opposite, and the rate re-derived
+ * for the mode by {@link deriveLis2dw12AccelRate}. The range is kept.
+ *
+ * Writing bit 1 alone leaves bit 0 as it was, and on this part bit 0 is the one
+ * the firmware goes by, so turning low power off without this left the part in
+ * a low-power mode.
+ *
+ * @param opts.enabled whether the wide-range accelerometer is on
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower the low-power setting being applied
+ */
+export function deriveLis2dw12ConfigOnLowPowerChange(opts: {
+  enabled: boolean;
+  samplingRateHz: number;
+  lowPower: boolean;
+}): Lis2dw12AccelDefaults {
+  return {
+    rate: deriveLis2dw12AccelRate(opts),
+    range: null,
+    lowPower: opts.lowPower,
+    highPerformance: !opts.lowPower,
   };
 }
 
@@ -326,4 +384,261 @@ export function deriveMpu9x50RateOnEnableChange(opts: {
     samplingRateHz: opts.samplingRateHz,
     lowPower,
   });
+}
+
+// ---------------------------------------------------------------------------
+// LSM303DLHC / LSM303AH — Shimmer3 wide-range accelerometer and magnetometer
+// ---------------------------------------------------------------------------
+//
+// Ported from `SensorLSM303` and its two parts (Shimmer-Java-Android-API
+// `ShimmerDriver/.../sensors/lsm303/`, master), DEV-1799:
+//
+// - `setSensorSamplingRate` (`SensorLSM303.java:158`) takes the accel and the
+//   mag out of low-power mode, so the accel into high-resolution mode, and
+//   re-derives both rates. Its closing `checkLowPowerMag` reads the mode back
+//   from the rate and never changes it.
+// - `setLowPowerAccelWR(enable)` (`:565`) sets ConfigSetupByte0 bit 1 to
+//   `enable` and bit 0 (high resolution) to `!enable`, and re-derives the rate.
+// - `setDefaultLsm303AccelSensorConfig` (`:600`): on, low power off; off, range
+//   0 and low power on. `setDefaultLsm303MagSensorConfig` (`:589`): on, low power
+//   off; off, range 1 (an LSM303DLHC; the LSM303AH has one range) and low power
+//   on. Java sets the enabled state first, so an "off" re-derivation gives 0.
+//
+// The parts' ladders differ: the LSM303DLHC's tests `freq <= limit` and caps
+// low power at 10 Hz (accel) and 15 Hz (mag); the LSM303AH's tests
+// `freq < limit`, has its own low-power codes for the accel (8-15) and caps the
+// mag at 20 Hz in low power.
+
+/** The Shimmer3's wide-range accel and mag part: the older or the newer IMU. */
+export type Lsm303Part = 'lsm303dlhc' | 'lsm303ah';
+
+type Ladder = readonly (readonly [number, number])[];
+
+/** The first code whose limit the rate passes, or `top`. */
+function climb(hz: number, ladder: Ladder, top: number, strict: boolean): number {
+  for (const [limit, code] of ladder) {
+    if (strict ? hz < limit : hz <= limit) return code;
+  }
+  return top;
+}
+
+/** `SensorLSM303DLHC.getAccelRateFromFreq`, high-resolution branch, above 1 Hz. */
+const LSM303DLHC_ACCEL_LADDER: Ladder = Object.freeze([
+  [10, 2],
+  [25, 3],
+  [50, 4],
+  [100, 5],
+  [200, 6],
+  [400, 7],
+]);
+
+/** `SensorLSM303AH.getAccelRateFromFreq`, low-power branch (`freq < limit`). */
+const LSM303AH_ACCEL_LOW_POWER_LADDER: Ladder = Object.freeze([
+  [1, 8],
+  [12.5, 9],
+  [25, 10],
+  [50, 11],
+  [100, 12],
+  [200, 13],
+  [400, 14],
+]);
+
+/** `SensorLSM303AH.getAccelRateFromFreq`, high-resolution branch (`freq < limit`). */
+const LSM303AH_ACCEL_LADDER: Ladder = Object.freeze([
+  [12.5, 1],
+  [25, 2],
+  [50, 3],
+  [100, 4],
+  [200, 5],
+  [400, 6],
+  [800, 7],
+  [1600, 8],
+  [3200, 9],
+]);
+
+/** `SensorLSM303DLHC.getMagRateFromFreq`, below its low-power cap. */
+const LSM303DLHC_MAG_LADDER: Ladder = Object.freeze([
+  [0.75, 0],
+  [1, 1],
+  [3, 2],
+  [7.5, 3],
+  [15, 4],
+  [30, 5],
+  [75, 6],
+]);
+
+/** `SensorLSM303AH.getMagRateFromFreqForSensor` (`freq < limit`). */
+const LSM303AH_MAG_LADDER: Ladder = Object.freeze([
+  [10, 0],
+  [20, 1],
+  [50, 2],
+]);
+
+/**
+ * The wide-range accel's ODR code for a packet rate —
+ * `getAccelRateFromFreq(isEnabled, freq, isLowPowerMode)` of the part, same
+ * inputs, same results.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled whether the wide-range accelerometer is on
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower ConfigSetupByte0 bit 1 (Java's `mLowPowerAccelWR`):
+ *   10 Hz on an LSM303DLHC above 1 Hz, codes 8-15 on an LSM303AH
+ * @returns the code for ConfigSetupByte0 bits 4-7; power-down while off or for
+ *   a non-finite or non-positive packet rate
+ */
+export function deriveLsm303AccelRate(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+  lowPower?: boolean;
+}): number {
+  const hz = opts.samplingRateHz;
+  if (!opts.enabled || !Number.isFinite(hz) || hz <= 0) return 0;
+  if (opts.part === 'lsm303dlhc') {
+    if (hz <= 1) return 1;
+    if (opts.lowPower) return 2;
+    return climb(hz, LSM303DLHC_ACCEL_LADDER, 9, false);
+  }
+  return opts.lowPower
+    ? climb(hz, LSM303AH_ACCEL_LOW_POWER_LADDER, 15, true)
+    : climb(hz, LSM303AH_ACCEL_LADDER, 10, true);
+}
+
+/**
+ * The mag's ODR code for a packet rate — `getMagRateFromFreq(isEnabled, freq,
+ * isLowPowerMode)` of the part, same inputs, same results.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled whether the mag is on
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower Java's `mLowPowerMag`: at most 15 Hz on an LSM303DLHC,
+ *   20 Hz on an LSM303AH
+ * @returns the code for ConfigSetupByte2 bits 2-4; 0 while off or for a
+ *   non-finite or non-positive packet rate
+ */
+export function deriveLsm303MagRate(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+  lowPower?: boolean;
+}): number {
+  const hz = opts.samplingRateHz;
+  if (!opts.enabled || !Number.isFinite(hz) || hz <= 0) return 0;
+  if (opts.part === 'lsm303dlhc') {
+    if (opts.lowPower && hz > 7.5) return 4;
+    return climb(hz, LSM303DLHC_MAG_LADDER, 7, false);
+  }
+  if (opts.lowPower && hz >= 10) return 1;
+  return climb(hz, LSM303AH_MAG_LADDER, 3, true);
+}
+
+/** The ConfigSetupByte0 fields an LSM303 wide-range accel rule sets. */
+export interface Lsm303AccelSettings {
+  /** ODR code, bits 4-7. */
+  rate: number;
+  /** Range code, bits 2-3; null leaves the stored range alone. */
+  range: number | null;
+  /** Bit 1, `wrAccelLpm` (Java `mLowPowerAccelWR`). */
+  lowPower: boolean;
+  /** Bit 0, `wrAccelHrm` (Java `mHighResAccelWR`); always `!lowPower`. */
+  highResolution: boolean;
+}
+
+/**
+ * What to store when the wide-range accelerometer's low-power setting has just
+ * changed — `SensorLSM303.setLowPowerAccelWR(enable)`: bit 1 to `lowPower`,
+ * high resolution (bit 0) to its opposite, and the rate re-derived for the
+ * mode. The range is kept.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled whether the wide-range accelerometer is on
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.lowPower the low-power setting being applied
+ */
+export function deriveLsm303AccelConfigOnLowPowerChange(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+  lowPower: boolean;
+}): Lsm303AccelSettings {
+  return {
+    rate: deriveLsm303AccelRate(opts),
+    range: null,
+    lowPower: opts.lowPower,
+    highResolution: !opts.lowPower,
+  };
+}
+
+/**
+ * What to store when the wide-range accelerometer has just been turned on or
+ * off — `setDefaultLsm303AccelSensorConfig`. On: low power off, high
+ * resolution on, the rate derived, the range kept. Off: range 0 (±2 g), low
+ * power on, high resolution off, power-down.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled the state being applied
+ * @param opts.samplingRateHz the configured packet rate
+ */
+export function deriveLsm303AccelConfigOnEnableChange(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+}): Lsm303AccelSettings {
+  const d = deriveLsm303AccelConfigOnLowPowerChange({ ...opts, lowPower: !opts.enabled });
+  return opts.enabled ? d : { ...d, range: 0 };
+}
+
+/**
+ * What to store for the wide-range accelerometer when the packet rate has just
+ * changed — `SensorLSM303.setSensorSamplingRate`: low power off, high
+ * resolution on, and the rate derived for the new packet rate (power-down while
+ * the accelerometer is off). The range is kept.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled whether the wide-range accelerometer is on
+ * @param opts.samplingRateHz the new packet rate
+ */
+export function deriveLsm303AccelConfigOnRateChange(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+}): Lsm303AccelSettings {
+  return deriveLsm303AccelConfigOnLowPowerChange({ ...opts, lowPower: false });
+}
+
+/** The ConfigSetupByte2 fields an LSM303 mag rule sets. */
+export interface Lsm303MagSettings {
+  /** ODR code, bits 2-4. */
+  rate: number;
+  /** Range code, bits 5-7; null leaves the stored range alone. */
+  range: number | null;
+}
+
+/**
+ * What to store for the mag when it has just been turned on or off, or when
+ * the packet rate has changed.
+ *
+ * - **On, or a packet-rate change** (`setDefaultLsm303MagSensorConfig(true)`,
+ *   `setSensorSamplingRate`): out of low power, the rate derived for the packet
+ *   rate (0 while the mag is off). The range is kept.
+ * - **Turned off** (`setDefaultLsm303MagSensorConfig(false)`): rate 0 and, on an
+ *   LSM303DLHC, range 1 (±1.3 Ga), the lowest it has. The LSM303AH has one
+ *   range, so its range is left alone.
+ *
+ * @param opts.part the Shimmer3's IMU part
+ * @param opts.enabled whether the mag is on once the change is applied
+ * @param opts.samplingRateHz the configured packet rate
+ * @param opts.turnedOff true when this change is the mag being turned off, so
+ *   that the range is reset; leave it out for a packet-rate change
+ */
+export function deriveLsm303MagConfig(opts: {
+  part: Lsm303Part;
+  enabled: boolean;
+  samplingRateHz: number;
+  turnedOff?: boolean;
+}): Lsm303MagSettings {
+  const rate = deriveLsm303MagRate({ ...opts, lowPower: false });
+  const range = opts.turnedOff && opts.part === 'lsm303dlhc' ? 1 : null;
+  return { rate, range };
 }

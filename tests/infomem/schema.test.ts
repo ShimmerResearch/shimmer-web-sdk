@@ -133,9 +133,37 @@ describe('SHIMMER3_INFOMEM_FIELD_SCHEMA — structural invariants', () => {
     ).toBe(false);
   });
 
-  it('contains no SDLog-only showErrorLeds fields', () => {
-    const keys = SHIMMER3_INFOMEM_FIELD_SCHEMA.map((f) => f.key.toLowerCase());
-    expect(keys.some((k) => k.includes('errorled'))).toBe(false);
+  it('offers the error LEDs and low-battery auto-stop only where the layout has them (DEV-1799)', () => {
+    const keys = ['lowBatteryAutoStop', 'showErrorLedsRtc', 'showErrorLedsSd'];
+    const offered = (layout?: Parameters<typeof infoMemFieldsFor>[1]) =>
+      infoMemFieldsFor('shimmer3-new-imu', layout)
+        .map((f) => f.key)
+        .filter((k) => keys.includes(k))
+        .sort();
+    const ls = (minor: number, internal: number) =>
+      resolveInfoMemLayout({
+        hardwareVersion: 3,
+        firmwareId: 3,
+        firmwareVersion: { major: 0, minor, internal },
+      });
+    // Without a layout none, as for the other bytes only some firmware has.
+    expect(offered()).toEqual([]);
+    expect(offered(ls(5, 11))).toEqual([]);
+    expect(offered(ls(5, 12))).toEqual(['showErrorLedsRtc']);
+    expect(offered(ls(7, 12))).toEqual(['showErrorLedsRtc', 'showErrorLedsSd']);
+    expect(offered(ls(9, 6))).toEqual(keys);
+    // Every Shimmer3R has all three.
+    const r = resolveInfoMemLayout({
+      hardwareVersion: 10,
+      firmwareId: 3,
+      firmwareVersion: { major: 1, minor: 0, internal: 22 },
+    });
+    expect(
+      infoMemFieldsFor('shimmer3r', r)
+        .map((f) => f.key)
+        .filter((k) => keys.includes(k))
+        .sort(),
+    ).toEqual(keys);
   });
 });
 

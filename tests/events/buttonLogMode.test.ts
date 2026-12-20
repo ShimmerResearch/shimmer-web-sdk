@@ -30,6 +30,7 @@ import {
   nearestUserButtonEnable,
   recordsButtonPresses,
   withoutPressRecording,
+  withButtonMode,
 } from '../../src/devices/events/buttonLogMode.js';
 import {
   SHIMMER3_INFOMEM_FIELD_SCHEMA,
@@ -225,10 +226,15 @@ describe('the byte 232 schema fields', () => {
       'logTriggers',
       'ttlInput',
     ]);
-    // Every other field is offered with or without a layout, as before.
-    expect(infoMemFieldsFor('shimmer3r', resolveInfoMemLayout(CTX.shimmer3R))).toEqual(
-      infoMemFieldsFor('shimmer3r'),
-    );
+    // Every other field is offered with or without a layout, as before, but
+    // for the error LEDs and the low-battery auto-stop, which every Shimmer3R
+    // layout has and no layout-less list offers (DEV-1799).
+    const dev1799 = ['lowBatteryAutoStop', 'showErrorLedsRtc', 'showErrorLedsSd'];
+    expect(
+      infoMemFieldsFor('shimmer3r', resolveInfoMemLayout(CTX.shimmer3R)).filter(
+        (f) => !dev1799.includes(f.key),
+      ),
+    ).toEqual(infoMemFieldsFor('shimmer3r'));
   });
 
   it('read a 0xFF byte as 0, and write it from 0', () => {
@@ -453,5 +459,75 @@ describe('where byte 232 sits in the field schema', () => {
     expect(group('logTriggers')).toBe('sdLogging.startup');
     expect(group('buttonStart')).toBe('sdLogging.startup');
     expect(group('ttlInput')).toBe('sensors');
+  });
+});
+
+describe('withButtonMode: leaving "As before" (DEV-1799)', () => {
+  const MODES = [
+    BUTTON_MODE.DISABLED,
+    BUTTON_MODE.SINGLE_PRESS,
+    BUTTON_MODE.DOUBLE_PRESS,
+    BUTTON_MODE.DOUBLE_RECORDED,
+    BUTTON_MODE.RECORDED,
+  ];
+
+  it('sets the log triggers to carry on what undock did: 1 with byte 217 bit 5 off, 0 with it on', () => {
+    for (const mode of MODES) {
+      expect(withButtonMode(0x00, mode, false)).toBe(
+        mode | (LOG_TRIGGERS.HOST_UNDOCK << BUTTON_LOG_MODE.TRIGGER_SHIFT),
+      );
+      expect(withButtonMode(0x00, mode, true)).toBe(
+        mode | (LOG_TRIGGERS.HOST << BUTTON_LOG_MODE.TRIGGER_SHIFT),
+      );
+    }
+  });
+
+  it('keeps undock starting logging exactly where it did', () => {
+    for (const ube of [false, true]) {
+      for (const mode of MODES) {
+        const out = withButtonMode(0x00, mode, ube);
+        expect(doesUndockStartLogging(out, ube), `mode ${mode}, ube ${ube}`).toBe(
+          doesUndockStartLogging(0x00, ube),
+        );
+      }
+    }
+  });
+
+  it('leaves the triggers the host has set', () => {
+    // The host chose "Nothing" before choosing the mode.
+    const raw = LOG_TRIGGERS.NONE << BUTTON_LOG_MODE.TRIGGER_SHIFT;
+    expect(withButtonMode(raw, BUTTON_MODE.DOUBLE_PRESS, false, true)).toBe(
+      BUTTON_MODE.DOUBLE_PRESS | raw,
+    );
+  });
+
+  it('leaves the triggers of a byte that was not "As before"', () => {
+    const raw = BUTTON_MODE.SINGLE_PRESS | (LOG_TRIGGERS.NONE << BUTTON_LOG_MODE.TRIGGER_SHIFT);
+    expect(withButtonMode(raw, BUTTON_MODE.DOUBLE_PRESS, false)).toBe(
+      BUTTON_MODE.DOUBLE_PRESS | (LOG_TRIGGERS.NONE << BUTTON_LOG_MODE.TRIGGER_SHIFT),
+    );
+  });
+
+  it('sets only the mode going back to "As before"', () => {
+    const raw =
+      BUTTON_MODE.SINGLE_PRESS | (LOG_TRIGGERS.HOST_UNDOCK << BUTTON_LOG_MODE.TRIGGER_SHIFT);
+    expect(withButtonMode(raw, BUTTON_MODE.LEGACY, true)).toBe(
+      LOG_TRIGGERS.HOST_UNDOCK << BUTTON_LOG_MODE.TRIGGER_SHIFT,
+    );
+  });
+
+  it('keeps the TTL input, and starts a byte the firmware reads as 0 from 0', () => {
+    expect(withButtonMode(BUTTON_LOG_MODE.TTL_INPUT, BUTTON_MODE.DISABLED, true)).toBe(
+      BUTTON_LOG_MODE.TTL_INPUT | BUTTON_MODE.DISABLED,
+    );
+    expect(withButtonMode(0xff, BUTTON_MODE.DISABLED, false)).toBe(
+      BUTTON_MODE.DISABLED | (LOG_TRIGGERS.HOST_UNDOCK << BUTTON_LOG_MODE.TRIGGER_SHIFT),
+    );
+  });
+
+  it('treats a reserved mode as "As before", as the firmware does', () => {
+    expect(withButtonMode(0x06, BUTTON_MODE.DOUBLE_PRESS, false)).toBe(
+      BUTTON_MODE.DOUBLE_PRESS | (LOG_TRIGGERS.HOST_UNDOCK << BUTTON_LOG_MODE.TRIGGER_SHIFT),
+    );
   });
 });
