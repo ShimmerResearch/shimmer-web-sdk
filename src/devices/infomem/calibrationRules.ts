@@ -32,9 +32,19 @@
  * calibration in use instead of the mag's, so Consensys leaves the mag block as
  * it was. The firmware stores it under the new range all the same.
  *
- * HARDWARE-VERIFY: from the Java driver and the firmware source, checked by
- * tests only. No unit has had a range changed through this rule and its dump
- * read back.
+ * Run on two units over Bluetooth Classic on 21 Dec 2026: a Shimmer3R
+ * (LogAndStream v1.01.032) with its low-noise accel, wide-range accel, gyro and
+ * alt mag ranges changed and changed back, and a new-IMU Shimmer3 (SR49-3-1,
+ * v1.01.016) with its wide-range accel and gyro ranges. Each block the rule
+ * wrote was the unit's dump record for the new range; the firmware kept it and
+ * stored it under that range. Changing back restored the original block,
+ * except the Shimmer3R's alt mag: its range-0 record was blank, so the rule
+ * wrote the default, as above. With the alt accel on and its block blank, the
+ * rule's block was kept too.
+ *
+ * HARDWARE-VERIFY: no old-IMU Shimmer3 has had a range changed through this
+ * rule, so the LSM303DLHC accel and mag blocks, including the mag case beyond
+ * the Java driver above, have run in tests only.
  */
 
 import type { CalibDump } from '../calibration/dump.js';

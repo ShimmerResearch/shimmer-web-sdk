@@ -3523,9 +3523,15 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * (`ShimBt_isCmdBlockedWhileSensing`, 0x8C included), so a write during
    * streaming or SD logging comes back as a NACK.
    *
-   * HARDWARE-VERIFY: no real Shimmer3R has taken an InfoMem write over this
-   * transport yet — the command layout is the Java driver's and the firmware's,
-   * but the round trip is unconfirmed.
+   * The command layout is the Java driver's and the firmware's. Whole images in
+   * 128-byte chunks have gone through it over classic Bluetooth to a Shimmer3R
+   * (LogAndStream v1.01.032) and a Shimmer3 (v1.01.016), each read back as
+   * written apart from what the firmware corrects: byte 230, the SD-config
+   * delay flag, which it sets after the write, and an LSM6DSV rate too low for
+   * the sampling rate, which it raised (21 Dec 2026).
+   *
+   * HARDWARE-VERIFY: not yet run over BLE, nor with chunks of other sizes or
+   * starting away from a page base.
    */
   async writeInfoMem(address: number, data: Uint8Array): Promise<void> {
     return this._writeInfoMem(address, data, this._linkGeneration);
@@ -4375,11 +4381,15 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * unprovisioned or corrupt header would otherwise ask the host to walk 64 kB
    * of nothing.
    *
-   * HARDWARE-VERIFY: unexercised against a real Shimmer3R. The chunked read
-   * sequence is ported from the Java driver's `readMem(GET_CALIB_DUMP_COMMAND…)`
-   * (ShimmerBluetooth.java:4450-4453) and matches the firmware handler, but the
-   * round trip is unconfirmed — which is why {@link readCalibration} still
-   * prefers the per-sensor commands for streaming calibration.
+   * The chunked read sequence is ported from the Java driver's
+   * `readMem(GET_CALIB_DUMP_COMMAND…)` (ShimmerBluetooth.java:4450-4453) and
+   * matches the firmware handler. It has run over classic Bluetooth on a
+   * Shimmer3R (LogAndStream v1.01.032, a 670-byte dump) and a Shimmer3
+   * (v1.01.016), each read many times, with every record read back as written
+   * (21 Dec 2026).
+   *
+   * HARDWARE-VERIFY: not yet run over BLE. {@link readCalibration} still prefers
+   * the per-sensor commands for streaming calibration.
    */
   async readCalibDump(): Promise<{ bytes: Uint8Array; dump: CalibDump }> {
     if (!this._transport) throw new Error('Not connected (RX missing)');
@@ -4442,7 +4452,13 @@ export class Shimmer3RClient extends BaseShimmerClient {
    *
    * Refuses while streaming; the firmware NACKs a SET while sensing.
    *
-   * HARDWARE-VERIFY: unexercised against real hardware.
+   * Run over classic Bluetooth on a Shimmer3R (LogAndStream v1.01.032) and a
+   * Shimmer3 (v1.01.016), whole dumps in 128-byte chunks followed by the update
+   * (21 Dec 2026). Each read back the same as written except byte 9, the
+   * firmware version in the dump's header, which the firmware sets to its own.
+   *
+   * HARDWARE-VERIFY: not yet run over BLE, nor with `update: false` or a dump
+   * whose declared length is not delivered.
    */
   async writeCalibDump(
     bytes: Uint8Array,
@@ -6026,8 +6042,14 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * as a battery read's command had gone, in each mode, over both links: every
    * read answered and every stop ended at its ACK, in 9 to 94 ms (DEV-1700).
    *
-   * HARDWARE-VERIFY: settling an ACK owed to {@link toggleLed} has run
-   * against a scripted device only, in each CRC mode, over a byte stream.
+   * Settling an ACK owed to {@link toggleLed} has run on a Shimmer3R
+   * (LogAndStream v1.01.032) with no CRC, five times over classic Bluetooth and
+   * five over BLE: an LED toggle, a battery read and a second toggle while
+   * streaming, then a stop. Every read answered, every stop ended at its ACK,
+   * and no ACK was left owed (DEV-1700, 21 Dec 2026).
+   *
+   * HARDWARE-VERIFY: settling an ACK owed to {@link toggleLed} with a 1- or
+   * 2-byte CRC has run against a scripted device only.
    *
    * @param reply the whole message, CRC stripped, ACK prefix or not
    * @param what for the log
