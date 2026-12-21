@@ -54,7 +54,7 @@ describe('a command pending when the link drops', () => {
   it("does not take the next link's ACK and reply: data-rate stop", async () => {
     const isStop = (c: Uint8Array): boolean => c[0] === OPCODES.SET_DATA_RATE_TEST && c[1] === 0;
     const first = device(isStop);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const test = client.runDataRateTest(100);
     await tick(160); // the stop has gone out and its ACK is awaited
@@ -69,7 +69,7 @@ describe('a command pending when the link drops', () => {
 
   it("does not take the next link's ACK and reply: any command", async () => {
     const first = device((c) => c[0] === OPCODES.GET_FW_VERSION_COMMAND);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const stranded = client.readFwVersion().then(
       () => 'resolved',
@@ -96,7 +96,7 @@ describe('a command pending when the link drops', () => {
     first.setOnWrite(async (bytes) => {
       if (bytes[0] === OPCODES.GET_FW_VERSION_COMMAND) await held; // never answered
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const stranded = client.readFwVersion().then(
       () => 'resolved',
@@ -151,7 +151,7 @@ describe('a command pending when the link drops', () => {
       // ACK only: its instream reply never comes on this link.
       setTimeout(() => tr.notify(new Uint8Array([ACK, ...versionOf(bytes[0])])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const stranded = client.getStatus().then(
       () => 'resolved',
@@ -172,7 +172,7 @@ describe('a command pending when the link drops', () => {
       // the opcode, length and 4 of the bytes asked for, then nothing
       setTimeout(() => tr.notify(new Uint8Array([ACK, ...infomem(cmd[1]).slice(0, 6)])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const stranded = client.readInfoMem(0, 16).then(
       () => 'resolved',
@@ -188,7 +188,7 @@ describe('a command pending when the link drops', () => {
   });
 
   it('an SD command fails at the reset rather than refusing new SD commands until it times out', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const first = new LoopbackTransport();
     first.setOnWrite((bytes, tr) => {
       const cmd = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -213,7 +213,7 @@ describe('a command pending when the link drops', () => {
   });
 
   it('an SD file read fails at the reset rather than waiting out its stall timer', async () => {
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const first = new LoopbackTransport();
     first.setOnWrite((bytes, tr) => {
       const cmd = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -244,7 +244,7 @@ describe('a command pending when the link drops', () => {
        until it timed out. */
     let release = (): void => undefined;
     const held = new Promise<void>((r) => (release = r));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const first = new LoopbackTransport();
     first.setOnWrite(async (bytes, tr) => {
       // The SD gate reads both versions first
@@ -291,7 +291,7 @@ describe('a command pending when the link drops', () => {
       // out; it gets an ACK and no reply.
       setTimeout(() => tr.notify(new Uint8Array([ACK, ...versionOf(bytes[0])])), 0);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const pushes: unknown[] = [];
     client.onDeviceStatus = (s) => pushes.push(s);
     await client.connect(first);
@@ -386,7 +386,7 @@ describe('a multi-step operation a reconnect splits', () => {
   }> {
     const first = regDevice();
     const second = regDevice();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     let reconnecting: Promise<void> = Promise.resolve();
     const swap = (): void => {
@@ -462,7 +462,7 @@ describe('a multi-step operation a reconnect splits', () => {
   it('readCalibration fails when the skip of its last group reconnects', async () => {
     const first = regDevice(OPCODES.GET_ALT_MAG_CALIBRATION_COMMAND);
     const second = regDevice();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     let reconnected: Promise<void> = Promise.resolve();
     client.onStatus = (m) => {
@@ -640,7 +640,7 @@ describe('a multi-step operation a reconnect splits', () => {
   it('readCalibration fails at a drop, rather than read the rest from the next device', async () => {
     const first = regDevice(OPCODES.GET_LN_ACCEL_CALIBRATION_COMMAND);
     const second = regDevice();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const reading = client.readCalibration().then(
       (groups) => groups,
@@ -658,7 +658,7 @@ describe('a multi-step operation a reconnect splits', () => {
 describe('the transport of a link that dropped', () => {
   it('has its late traffic and disconnect ignored on the next link', async () => {
     const first = device(answersAll);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     let drops = 0;
     client.onDisconnect = () => drops++;
     await client.connect(first);
@@ -690,7 +690,7 @@ describe('a link reset with a command still waiting', () => {
        timeout. runFactoryTest refuses to start while any waiter is registered,
        so until then it reported the next link busy. */
     const first = device((c) => c[0] === OPCODES.GET_FW_VERSION_COMMAND);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     const stranded = client.readFwVersion().then(
       () => 'resolved',
@@ -740,7 +740,7 @@ describe('a write the old transport holds across a reconnect', () => {
 
   it("does not end the next link's stream: START_STREAMING", async () => {
     const first = holding(OPCODES.START_STREAMING_COMMAND);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first.t);
     const stranded = client.startStreaming().then(
       () => 'resolved',
@@ -760,7 +760,7 @@ describe('a write the old transport holds across a reconnect', () => {
 
   it("does not clear the next device's pressure calibration", async () => {
     const first = holding(OPCODES.GET_PRESSURE_CALIBRATION_COEFFICIENTS_COMMAND);
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first.t);
     const stranded = client.readPressureCalibration();
     await tick(20); // the read's write is held
@@ -801,7 +801,7 @@ describe('a reply settled in the same turn as the drop', () => {
         }, 0);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     let reconnected: Promise<void> = Promise.resolve();
     client.onDisconnect = () => {
@@ -835,7 +835,7 @@ describe('a reply settled in the same turn as the drop', () => {
         }, 5);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(first);
     let reconnected: Promise<void> = Promise.resolve();
     client.onDisconnect = () => {

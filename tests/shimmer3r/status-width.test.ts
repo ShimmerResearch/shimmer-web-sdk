@@ -113,7 +113,7 @@ async function sensor(release: Release, link: Link) {
     }
   });
 
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return {
     t,

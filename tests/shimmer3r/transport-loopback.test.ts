@@ -30,7 +30,7 @@ function scheduleChunks(t: LoopbackTransport, chunks: Array<number[] | Uint8Arra
 describe('Shimmer3RClient over LoopbackTransport', () => {
   it('connects over an injected transport without touching navigator.bluetooth', async () => {
     const t = new LoopbackTransport({ deviceName: 'Shimmer3R-TEST' });
-    const client = new Shimmer3RClient({ debug: false, transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
     await client.connect();
     expect(t.connected).toBe(true);
     // No BluetoothDevice for a non-web transport.
@@ -40,7 +40,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
   it('setSamplingRate sends the 16-bit divisor command and resolves on ACK', async () => {
     const t = new LoopbackTransport();
     t.setOnWrite((_bytes, tr) => scheduleChunks(tr, [[ACK]]));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t); // connect(transport) parameter form
 
     const res = await client.setSamplingRate(51.2);
@@ -55,7 +55,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
   it('setGSRRange resolves on ACK and caches the range', async () => {
     const t = new LoopbackTransport();
     t.setOnWrite((_bytes, tr) => scheduleChunks(tr, [[ACK]]));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const res = await client.setGSRRange(2);
@@ -66,7 +66,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
   it('setWrAccelRange sends [0x09, range] and updates the calibration range', async () => {
     const t = new LoopbackTransport();
     t.setOnWrite((_bytes, tr) => scheduleChunks(tr, [[ACK]]));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const res = await client.setWrAccelRange(1);
@@ -82,7 +82,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
   it('setGyroRange sends [0x49, range] and updates the calibration range', async () => {
     const t = new LoopbackTransport();
     t.setOnWrite((_bytes, tr) => scheduleChunks(tr, [[ACK]]));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     // 5 = ±4000 dps, the Shimmer3R-only range the firmware reports back through
@@ -98,7 +98,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
 
   it('range setters reject out-of-range values before writing', async () => {
     const t = new LoopbackTransport();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.setWrAccelRange(4)).rejects.toThrow(/wrAccelRange/);
@@ -124,7 +124,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK, ...INQUIRY_BODY]]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -143,7 +143,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], INQUIRY_BODY]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -170,7 +170,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], INQUIRY_BODY.slice(0, 13), INQUIRY_BODY.slice(13)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -187,7 +187,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], INQUIRY_BODY.slice(0, 4), INQUIRY_BODY.slice(4)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -205,7 +205,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], [INQ_RSP], INQUIRY_BODY.slice(1)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -221,7 +221,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK, ...INQUIRY_BODY.slice(0, 11)], INQUIRY_BODY.slice(11)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -240,7 +240,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], body.slice(0, 13), [0xff], body.slice(14)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const info = await client.inquiry();
@@ -255,7 +255,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], INQUIRY_BODY.slice(0, 13)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.inquiry()).rejects.toThrow(/truncated/i);
@@ -273,7 +273,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
     t.setOnWrite((bytes, tr) => {
       if (bytes[0] === OPCODES.INQUIRY_COMMAND) scheduleChunks(tr, [[ACK], [INQ_RSP]]);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.inquiry()).rejects.toThrow(/at least 12/);
@@ -285,7 +285,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
       if (bytes[0] === OPCODES.SET_SENSORS_COMMAND) scheduleChunks(tr, [[ACK]]);
       else if (bytes[0] === OPCODES.INQUIRY_COMMAND) scheduleChunks(tr, [[ACK, ...INQUIRY_BODY]]);
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const res = await client.setSensors(SensorBitmapShimmer3.SENSOR_GYRO);
@@ -304,7 +304,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK, OPCODES.INFOMEM_RESPONSE, payload.length, ...payload]]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readInfoMem(224, 6);
@@ -318,7 +318,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
 
   it('readInfoMem rejects non-integer or out-of-range address/length before writing', async () => {
     const t = new LoopbackTransport();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.readInfoMem(-1, 6)).rejects.toThrow(/address/);
@@ -340,7 +340,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], [OPCODES.INFOMEM_RESPONSE, ...payload]]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readInfoMem(224, 6);
@@ -356,7 +356,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK], [OPCODES.INFOMEM_RESPONSE, payload.length, ...payload]]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.getMacAddress()).resolves.toBe('2601140185B8');
@@ -371,7 +371,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
         ]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.getMacAddress()).rejects.toThrow(/unprovisioned MAC/);
@@ -379,7 +379,7 @@ describe('Shimmer3RClient over LoopbackTransport', () => {
 
   it('disconnect() tears the transport down', async () => {
     const t = new LoopbackTransport();
-    const client = new Shimmer3RClient({ debug: false, transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
     await client.connect();
     expect(t.connected).toBe(true);
     await client.disconnect();
@@ -401,7 +401,7 @@ describe('Shimmer3RClient daughter-card memory over LoopbackTransport', () => {
         scheduleChunks(tr, [[ACK, OPCODES.DAUGHTER_CARD_MEM_RESPONSE, payload.length, ...payload]]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readDaughterCardMem(OFFSET, payload.length);
@@ -428,7 +428,7 @@ describe('Shimmer3RClient daughter-card memory over LoopbackTransport', () => {
         ]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readDaughterCardMem(16, 3);
@@ -439,7 +439,7 @@ describe('Shimmer3RClient daughter-card memory over LoopbackTransport', () => {
     const data = [0x42, 0x53, 0x01, 0x00];
     const t = new LoopbackTransport();
     t.setOnWrite((_bytes, tr) => scheduleChunks(tr, [[ACK]]));
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await client.writeDaughterCardMem(OFFSET, Uint8Array.from(data));
@@ -457,7 +457,7 @@ describe('Shimmer3RClient daughter-card memory over LoopbackTransport', () => {
 
   it('rejects out-of-range offsets/lengths before writing (firmware bounds: 1..128 within 0..2031)', async () => {
     const t = new LoopbackTransport();
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.readDaughterCardMem(-1, 8)).rejects.toThrow(/offset/);
@@ -489,7 +489,7 @@ describe('Shimmer3RClient fragmented BLE responses', () => {
         scheduleChunks(tr, [full.slice(0, 42), full.slice(42)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readDaughterCardMem(1936, 80);
@@ -508,7 +508,7 @@ describe('Shimmer3RClient fragmented BLE responses', () => {
         );
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readDaughterCardMem(0, 80);
@@ -525,7 +525,7 @@ describe('Shimmer3RClient fragmented BLE responses', () => {
         scheduleChunks(tr, [full.slice(0, 42)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     await expect(client.readDaughterCardMem(1936, 80)).rejects.toThrow(/39 of 80 bytes/);
@@ -540,7 +540,7 @@ describe('Shimmer3RClient fragmented BLE responses', () => {
         scheduleChunks(tr, [full.slice(0, 42), full.slice(42, 84), full.slice(84)]);
       }
     });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     await client.connect(t);
 
     const data = await client.readInfoMem(0, payload.length);
@@ -563,7 +563,7 @@ describe('the connect log does not invent a device name', () => {
   it('echoes the name the transport supplied, verbatim', async () => {
     const deviceName = 'Shimmer3R-TEST';
     const t = new LoopbackTransport({ deviceName });
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     const status: string[] = [];
     client.onStatus = (m) => status.push(m);
     await client.connect(t);
@@ -579,7 +579,7 @@ describe('the connect log does not invent a device name', () => {
        than the generic fallback it replaced: it is a specific, plausible, wrong
        name. Standing in for the dropped BLE session by setting the public field
        directly, which is exactly the state the old code left behind. */
-    const client = new Shimmer3RClient({ debug: false });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     client.device = { name: 'Shimmer3R-AAAA' } as unknown as BluetoothDevice;
 
     const status: string[] = [];

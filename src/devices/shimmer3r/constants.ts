@@ -26,6 +26,14 @@ export const BT_FEATURE = Object.freeze({
    * on connect and disconnect. Firmware without the event channel NACKs it.
    */
   EVENT_STREAM: 3,
+  /**
+   * NACK a START_LOGGING (0x92) or START_SDBT (0x70) that cannot start a log,
+   * instead of ACKing it and doing nothing (DEV-1431, DEV-1701;
+   * log-and-stream-common `docs/SHIMMER3_BT_COMMUNICATION_PROTOCOL.md` §6.1,
+   * §7.12). Per connection: cleared on connect and disconnect, and by
+   * {@link BT_FEATURE.NONE}. Firmware without it NACKs it.
+   */
+  LOG_START_NACK: 4,
 } as const);
 
 export const OPCODES = Object.freeze({

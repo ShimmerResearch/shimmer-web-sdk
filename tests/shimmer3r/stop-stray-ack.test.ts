@@ -106,7 +106,7 @@ async function lateStopAck(stopOpcode: number, framed: boolean): Promise<Scripte
     }
   });
 
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return { t, client };
 }

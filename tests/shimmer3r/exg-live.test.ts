@@ -86,7 +86,7 @@ async function connected(
 ): Promise<{ t: LoopbackTransport; client: Shimmer3RClient }> {
   const t = new LoopbackTransport({ deviceName: 'Shimmer3R-EXG' });
   t.setOnWrite((bytes, tr) => dev.handler(bytes, tr));
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return { t, client };
 }

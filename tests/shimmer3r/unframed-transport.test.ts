@@ -346,7 +346,7 @@ async function connectedStream(
   t.setOnWrite((bytes, tr) =>
     reply(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), tr),
   );
-  const client = new Shimmer3RClient({ debug: false, transport: t });
+  const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
   await client.connect();
   return { t, client };
 }
@@ -470,7 +470,7 @@ describe('Shimmer3RClient control plane over a byte stream', () => {
           setTimeout(() => tr.notify(slice), 1);
         }
       });
-      const c = new Shimmer3RClient({ debug: false, transport: t });
+      const c = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
       await c.connect();
       return (await c.runDataRateTest(80)).bytesReceived;
     };
@@ -493,7 +493,7 @@ describe('Shimmer3RClient control plane over a byte stream', () => {
       const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       if (b[0] === OPCODES.GET_FW_VERSION_COMMAND) setTimeout(() => tr.notify([ACK, ...FW_RSP]), 0);
     });
-    const client = new Shimmer3RClient({ debug: false, transport: t });
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false, transport: t });
     await client.connect();
     await expect(client.readFwVersion()).resolves.toEqual(FW_PARSED);
   });
@@ -514,7 +514,7 @@ describe('connect status text follows the transport', () => {
     const t = new LoopbackTransport({ capabilities: { framed } });
     // LoopbackTransport hardcodes kind 'loopback'; stand in for the real ones.
     Object.defineProperty(t, 'kind', { value: kind, configurable: true });
-    const c = new Shimmer3RClient({ debug: false });
+    const c = new Shimmer3RClient({ logStartNack: false, debug: false });
     const seen: string[] = [];
     c.onStatus = (m) => seen.push(m);
     await c.connect(t);

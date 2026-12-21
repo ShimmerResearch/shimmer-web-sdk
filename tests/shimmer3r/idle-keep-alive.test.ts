@@ -140,7 +140,11 @@ function sleepySensor(opts: SensorOptions = {}) {
 
 async function connected(opts: SensorOptions & { idleKeepAliveMs?: number } = {}) {
   const sensor = sleepySensor(opts);
-  const client = new Shimmer3RClient({ debug: false, idleKeepAliveMs: opts.idleKeepAliveMs });
+  const client = new Shimmer3RClient({
+    logStartNack: false,
+    debug: false,
+    idleKeepAliveMs: opts.idleKeepAliveMs,
+  });
   const lines: string[] = [];
   const pushes: Shimmer3DeviceStatus[] = [];
   client.onStatus = (line) => lines.push(line);
@@ -456,12 +460,14 @@ describe('idleKeepAliveMs', () => {
   });
 
   it('defaults to 5 s, the Java driver and shimmer-host-core period', () => {
-    expect(new Shimmer3RClient({ debug: false }).idleKeepAliveMs).toBe(5000);
+    expect(new Shimmer3RClient({ logStartNack: false, debug: false }).idleKeepAliveMs).toBe(5000);
   });
 
   it('refuses a negative or non-finite period', () => {
-    expect(() => new Shimmer3RClient({ debug: false, idleKeepAliveMs: -1 })).toThrow(RangeError);
-    const client = new Shimmer3RClient({ debug: false });
+    expect(
+      () => new Shimmer3RClient({ logStartNack: false, debug: false, idleKeepAliveMs: -1 }),
+    ).toThrow(RangeError);
+    const client = new Shimmer3RClient({ logStartNack: false, debug: false });
     expect(() => (client.idleKeepAliveMs = Number.NaN)).toThrow(RangeError);
     expect(() => (client.idleKeepAliveMs = Infinity)).toThrow(RangeError);
     expect(client.idleKeepAliveMs).toBe(5000);
