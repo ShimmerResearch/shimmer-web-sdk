@@ -204,6 +204,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Changed output: `StreamStatsTracker`'s windowed throughput and packet rate read lower when packets arrive in bursts** (DEV-1813). This changes figures customers see, in `throughputBps`, `windowThroughputBps` and `windowPacketRateHz` (the Verisense `streamStats` event and `getStreamStats()`, and any host that feeds the tracker). On a link that delivers packets one at a time they are unchanged.
+  - **What was wrong.** The window's figures counted every packet after its first, over the span from the first arrival to the last. When packets arrive in bursts, the window opens with a whole burst at its first arrival time. The rest of that burst was counted over a span that began after it had arrived, so both figures read high.
+  - **Now** only the packets that arrived after the window's first arrival time count, for the bytes and for the packet count. The span is as before.
+  - **Example.** 100 packets/s of 10 bytes, delivered as ten packets every 100 ms, over the 2 s window: 1,000 B/s and 100 packets/s, where they read 1,045 B/s and 104.5 packets/s.
+  - **`shimmer-host-core`** already has this rule, for `StreamFigures.throughputBps` (DEV-1805).
+
 - **Rates, board rules and fields now follow the Java driver and shimmer-host-core** (DEV-1799). The other half of the change under Added: rules this SDK had, but differently.
   - **The LSM6DSV with the gyro and the low-noise accel both off is powered down.** `deriveLsm6dsvRateOnEnableChange({ enabled: false })` gives 0 (`LSM6DSV_ODR.POWER_DOWN`), where it gave 1. Java's `setDefaultLSM6DSVGyroSensorConfig(false)` re-derives with neither channel on, which gives 0, and so does shimmer-host-core. While either channel is on, the rate is derived as before: `enabled` is the gyro or the accel after the change.
   - **The LIS2DW12 in low power follows the firmware's ladder:** `deriveLis2dw12AccelRate({ lowPower: true })` gives the slowest code that keeps up with the packet rate, at most 200 Hz: 1 up to 1.6 Hz, 2 up to 12.5 Hz, 3 up to 25, 4 up to 50, 5 up to 100, else 6. It gave 1, Java's 1.6 Hz, whatever the packet rate, which `checkWrAccelRateCoversPacketRate` then reported as too slow. shimmer-host-core takes the same ladder (DEV-1798, shimmer-host-core#308). High performance is unchanged.
