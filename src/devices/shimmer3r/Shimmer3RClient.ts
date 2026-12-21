@@ -1310,12 +1310,16 @@ export class Shimmer3RClient extends BaseShimmerClient {
    * Opt this link in to the refused-log-start NACK at connect
    * ({@link setLogStartNack}). A failure is reported and the link goes on
    * without it, never thrown: a refused start is then ACKed, as it is by every
-   * firmware without the feature, and the status bits still tell.
+   * firmware without the feature, and the status bits still tell. A link lost
+   * while the opt-in is in flight reports nothing: the disconnect has said so,
+   * and there is no longer a link for a log start to be refused on.
    */
   private async _optInLogStartNack(): Promise<void> {
+    const link = this._linkGeneration;
     try {
       await this.setLogStartNack(true);
     } catch (e) {
+      if (this._linkGeneration !== link) return;
       this._emitStatus(
         `Could not opt in to the refused-log-start NACK (${(e as Error).message}); ` +
           'a refused log start will be ACKed.',

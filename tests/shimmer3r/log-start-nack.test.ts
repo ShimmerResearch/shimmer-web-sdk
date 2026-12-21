@@ -191,6 +191,24 @@ describe('the opt-in at connect (DEV-1701)', () => {
       true,
     );
   });
+
+  it('a link lost while the opt-in is in flight reports nothing about the opt-in', async () => {
+    const d = docked({ answersSetFeature: false });
+    const client = new Shimmer3RClient({ debug: false });
+    const status: string[] = [];
+    client.onStatus = (m) => status.push(m);
+    const t = d.transport();
+    const write = t.write.bind(t);
+    t.write = async (bytes: Uint8Array): Promise<void> => {
+      await write(bytes);
+      if (bytes[0] === OPCODES.SET_FEATURE) setTimeout(() => void client.disconnect(), 0);
+    };
+    await client.connect(t).catch(() => undefined);
+    expect(d.setFeatures).toEqual([OPT_IN]);
+    expect(client.logStartNack).toBe(false);
+    expect(status).toContain('Disconnected');
+    expect(status.some((m) => m.startsWith('Could not opt in'))).toBe(false);
+  });
 });
 
 describe('setLogStartNack', () => {
