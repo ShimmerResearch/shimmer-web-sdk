@@ -255,6 +255,23 @@ export const BLE_LINK_MIN_FW = Object.freeze({
   internal: 23,
 });
 
+/**
+ * First firmware that can take a hub FW upload over a byte-stream link (USB).
+ * The upload's mid-page chunks get no reply, so only the link paces them. Over
+ * BLE the write response does. Over Web Serial a write returns once the bytes
+ * are buffered, so a page goes out back to back, and firmware before DEV-1816
+ * misframed its USB input as soon as two packets met in one transfer: the
+ * upload timed out at page 1, after BEGIN had erased the hub. The release
+ * carrying the DEV-1816 framing fix (v2.02.001 if it is the next patch
+ * release after v2.02.000) frames by length and holds the host off with USB
+ * flow control until each packet has been handled.
+ */
+export const HUB_FW_UPLOAD_STREAM_MIN_FW = Object.freeze({
+  major: 2,
+  minor: 2,
+  internal: 1,
+});
+
 /** Human-readable labels for Verisense stream-packet sensor IDs. Each ID maps to
  * the device part(s) that produce that stream (some streams interleave several
  * physical sensors, e.g. id 6 = LSM6DSV accel + gyro + mag). */

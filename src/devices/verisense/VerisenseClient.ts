@@ -4,6 +4,7 @@ import {
   ASM_COMMAND,
   ASM_PROPERTY,
   BLE_LINK_MIN_FW,
+  HUB_FW_UPLOAD_STREAM_MIN_FW,
   DEBUG_COMMAND_ID,
   HUB_FW_UPLOAD_STAGE,
   MSBL,
@@ -1789,6 +1790,8 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       );
     }
 
+    await this._assertHubUploadLinkSupported();
+
     // BEGIN: device enters bootloader, programs IV/auth/page-count, erases flash.
     try {
       await this._requestByCommand(
@@ -1839,6 +1842,27 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     return new TextDecoder().decode(endRsp.payload).replace(/\0+$/, '').trim();
   }
 
+  /**
+   * Refuse a hub FW upload, before BEGIN erases the hub, over a byte-stream
+   * link (USB) to firmware that cannot pace it. The mid-page chunks get no
+   * reply: BLE's write response paces them, but a Web Serial write returns
+   * once the bytes are buffered, and firmware before
+   * {@link HUB_FW_UPLOAD_STREAM_MIN_FW} misframed back-to-back packets, so the
+   * upload timed out at page 1 with the hub erased (DEV-1816). A sensor that
+   * reports no firmware version is refused too.
+   */
+  private async _assertHubUploadLinkSupported(): Promise<void> {
+    if (this._transport?.capabilities.framed !== false) return;
+    const fw = await this._reportedFirmwareVersion();
+    const min = HUB_FW_UPLOAD_STREAM_MIN_FW;
+    if (fw && compareVerisenseFirmwareVersion(fw, min) >= 0) return;
+    throw new Error(
+      `uploadHubFirmware: over USB the hub upload needs firmware >= ${formatVerisenseFirmwareVersion(min)} ` +
+        `(this sensor reports ${fw ? formatVerisenseFirmwareVersion(fw) : 'no firmware version'}); ` +
+        'upload it over BLE instead. Nothing was sent and the hub was not erased',
+    );
+  }
+
   /** Build a debug payload `[HUB_FW_UPLOAD, stage, ...stageArgs]`. */
   private _buildHubUploadPayload(stage: number, stageArgs: Uint8Array | number[] = []): Uint8Array {
     const a = stageArgs instanceof Uint8Array ? stageArgs : new Uint8Array(stageArgs);
@@ -1870,8 +1894,10 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         // replies ACK_NEXT_STAGE (or NACK on failure -> throws -> page retry).
         await this._requestByCommand(ASM_COMMAND.WRITE, ASM_PROPERTY.DEBUG_COMMAND, payload, 6000);
       } else {
-        // Mid-page chunk: reliable, in-order delivery via write-with-response,
-        // with no application-level reply from the device.
+        // Mid-page chunk: no application-level reply from the device. Over
+        // BLE the write response paces it; over USB, which ignores
+        // withResponse, the firmware's USB flow control does, from the version
+        // _assertHubUploadLinkSupported() requires (DEV-1816).
         await this.writeBytes(
           buildMessage(ASM_COMMAND.WRITE, ASM_PROPERTY.DEBUG_COMMAND, payload),
           {
