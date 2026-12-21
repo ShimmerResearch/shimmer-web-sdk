@@ -318,20 +318,30 @@ export class StreamStatsTracker {
   /**
    * Windowed throughput (bytes/sec) and packet rate over the *actual* receive
    * span of the retained events, robust to packets that arrive less often than
-   * the window. Bytes/packets are counted after the oldest event (the span's
-   * start point). Returns 0 if the stream is stalled (see {@link isStalled}).
+   * the window. The span runs from the oldest event's arrival to the newest's,
+   * and only the events that arrived after the oldest one's time count. A link
+   * that delivers packets in bursts opens the window with a whole burst at its
+   * first arrival time, and none of that burst counts: it arrived before the
+   * span began. With one packet per arrival that is every event after the
+   * first. Returns 0 if the stream is stalled (see {@link isStalled}).
    */
   private windowThroughput(
     ring: ByteEvent[],
     nowMillis: number,
   ): { bps: number; packetRateHz: number } {
     if (ring.length < 2 || this.isStalled(ring, nowMillis)) return { bps: 0, packetRateHz: 0 };
-    const spanMillis = ring[ring.length - 1].t - ring[0].t;
+    const first = ring[0].t;
+    const spanMillis = ring[ring.length - 1].t - first;
     if (spanMillis <= 0) return { bps: 0, packetRateHz: 0 };
-    let bytesAfterOldest = 0;
-    for (let i = 1; i < ring.length; i++) bytesAfterOldest += ring[i].bytes;
+    let atFirst = 1;
+    while (atFirst < ring.length && ring[atFirst].t === first) atFirst++;
+    let bytesAfterFirst = 0;
+    for (let i = atFirst; i < ring.length; i++) bytesAfterFirst += ring[i].bytes;
     const spanSec = spanMillis / 1000;
-    return { bps: bytesAfterOldest / spanSec, packetRateHz: (ring.length - 1) / spanSec };
+    return {
+      bps: bytesAfterFirst / spanSec,
+      packetRateHz: (ring.length - atFirst) / spanSec,
+    };
   }
 
   /** Produce a snapshot of all statistics as of `nowMillis`. */
