@@ -30,6 +30,7 @@ export {
   canRecordPressesWith,
   joinButtonMode,
   withPressRecording,
+  withButtonMode,
   decodeButtonLogMode,
   encodeButtonLogMode,
   describeButtonLogMode,

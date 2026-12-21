@@ -147,6 +147,48 @@ export function isSdLoggingFirmware(ctx: InfoMemContext): boolean {
   );
 }
 
+/**
+ * Whether the firmware has ExperimentConfig0 bit 4, the RTC error LEDs
+ * (`ConfigByteLayoutShimmer3`'s `maskShowErrorLedsRwc`): a Shimmer3R, SDLog
+ * v0.11.3, LogAndStream v0.5.12, Shimmer4 or StroKare, and only on the firmware
+ * that stores the experiment-config bytes (`ShimmerObject.configBytesGenerate`).
+ */
+export function supportsShowErrorLedsRtc(ctx: InfoMemContext): boolean {
+  return (
+    isSdLoggingFirmware(ctx) &&
+    (isShimmer3R(ctx) ||
+      fwCompare(ctx, FW_ID.SDLOG, 0, 11, 3) ||
+      fwCompare(ctx, FW_ID.LOGANDSTREAM, 0, 5, 12) ||
+      ctx.firmwareId === FW_ID.STROKARE)
+  );
+}
+
+/**
+ * Whether the firmware has ExperimentConfig0 bit 0, the SD error LEDs
+ * (`maskShowErrorLedsSd`): a Shimmer3R, LogAndStream v0.7.12 or StroKare.
+ */
+export function supportsShowErrorLedsSd(ctx: InfoMemContext): boolean {
+  return (
+    isSdLoggingFirmware(ctx) &&
+    (isShimmer3R(ctx) ||
+      fwCompare(ctx, FW_ID.LOGANDSTREAM, 0, 7, 12) ||
+      ctx.firmwareId === FW_ID.STROKARE)
+  );
+}
+
+/**
+ * Whether the firmware has ExperimentConfig1 bit 0, the low-battery auto-stop
+ * (`Configuration.Shimmer3.configOptionLowPowerAutoStop`): LogAndStream v0.9.6,
+ * so every Shimmer3R, or SDLog v0.17.3.
+ */
+export function supportsLowBatteryAutoStop(ctx: InfoMemContext): boolean {
+  return (
+    isShimmer3R(ctx) ||
+    fwCompare(ctx, FW_ID.LOGANDSTREAM, 0, 9, 6) ||
+    fwCompare(ctx, FW_ID.SDLOG, 0, 17, 3)
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Resolved layout
 // ---------------------------------------------------------------------------
@@ -245,6 +287,26 @@ export interface InfoMemLayout {
    * Older firmware leaves the byte at 0xFF, which reads as off.
    */
   idxAudioMode?: number;
+  /**
+   * ExperimentConfig0 (217), for its bit 4 (`showErrorLedsRwc`): flash the LEDs
+   * when the real-world clock was never set (DEV-1799). Undefined where the
+   * firmware does not have the setting, as `ConfigByteLayoutShimmer3` leaves
+   * `maskShowErrorLedsRwc` at 0: defined on a Shimmer3R, and on a Shimmer3 from
+   * LogAndStream v0.5.12 or SDLog v0.11.3, or StroKare.
+   */
+  idxShowErrorLedsRtc?: number;
+  /**
+   * ExperimentConfig0 (217), for its bit 0 (`showErrorLedsSd`): flash the LEDs
+   * on an SD card error (DEV-1799). Defined on a Shimmer3R, and on a Shimmer3
+   * from LogAndStream v0.7.12, or StroKare (`maskShowErrorLedsSd`).
+   */
+  idxShowErrorLedsSd?: number;
+  /**
+   * ExperimentConfig1 (218), for its bit 0 (`lowBattStop`): stop logging when
+   * the battery is low (DEV-1799). Defined from LogAndStream v0.9.6, so on every
+   * Shimmer3R, or SDLog v0.17.3 (`Configuration.Shimmer3.configOptionLowPowerAutoStop`).
+   */
+  idxLowBatteryAutoStop?: number;
   idxBtFactoryReset: number;
 
   // InfoMem B
@@ -396,6 +458,12 @@ export const BIT_SHIFT = Object.freeze({
   MASTER_SHIMMER: 1,
   SINGLE_TOUCH: 7,
   TCXO: 4,
+  /** ExperimentConfig0 bit 4, `bitShiftShowErrorLedsRwc`: RTC error LEDs (DEV-1799). */
+  SHOW_ERROR_LEDS_RTC: 4,
+  /** ExperimentConfig0 bit 0, `bitShiftShowErrorLedsSd`: SD error LEDs (DEV-1799). */
+  SHOW_ERROR_LEDS_SD: 0,
+  /** ExperimentConfig1 bit 0, `bitShiftLowBattStop`: low-battery auto-stop (DEV-1799). */
+  LOW_BATTERY_AUTO_STOP: 0,
   SD_CFG_FILE_WRITE_FLAG: 0,
 } as const);
 
@@ -513,6 +581,9 @@ export function resolveInfoMemLayout(ctx: InfoMemContext): InfoMemLayout {
     idxSDConfigDelayFlag: 128 + 102, // 230
     idxButtonLogMode: ctx.eventChannel === true && isSdLoggingFirmware(ctx) ? 128 + 104 : undefined, // 232
     idxAudioMode: ctx.audio === true && isSdLoggingFirmware(ctx) ? 128 + 105 : undefined, // 233
+    idxShowErrorLedsRtc: supportsShowErrorLedsRtc(ctx) ? 128 + 89 : undefined, // 217 bit 4
+    idxShowErrorLedsSd: supportsShowErrorLedsSd(ctx) ? 128 + 89 : undefined, // 217 bit 0
+    idxLowBatteryAutoStop: supportsLowBatteryAutoStop(ctx) ? 128 + 90 : undefined, // 218 bit 0
     idxBtFactoryReset: 0,
 
     // B page. Java `idxNode0` = 128+128 = 256 with `maxNumOfExperimentNodes`

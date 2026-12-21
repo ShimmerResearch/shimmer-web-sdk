@@ -33,6 +33,9 @@ export {
   isSupportedEightByteDerivedSensors,
   isSupportedSdLogSync,
   isSdLoggingFirmware,
+  supportsShowErrorLedsRtc,
+  supportsShowErrorLedsSd,
+  supportsLowBatteryAutoStop,
   resolveInfoMemLayout,
   checkConfigBytesValid,
 } from './layout.js';
@@ -49,6 +52,9 @@ export type { GenerateInfoMemOptions, DeviceWriteDivergentRanges } from './gener
 
 export { applyTcxoRule } from './tcxo.js';
 
+export { applyCalibrationRules, imuFamilyOfGeneration } from './calibrationRules.js';
+export type { CalibrationRuleOptions } from './calibrationRules.js';
+
 export {
   SHIMMER3_INFOMEM_FIELD_SCHEMA,
   SHIMMER3_INFOMEM_FIELD_GROUPS,
@@ -57,6 +63,7 @@ export {
   readInfoMemFieldValue,
   writeInfoMemFieldValue,
   infoMemFieldsFor,
+  readWrAccelLowPower,
   inferShimmer3Generation,
 } from './schema.js';
 export type {
@@ -93,8 +100,20 @@ export {
   LIS2DW12_LOW_POWER_MAX_HZ,
   deriveLis2dw12AccelRate,
   deriveLis2dw12ConfigOnEnableChange,
+  deriveLis2dw12ConfigOnLowPowerChange,
   MPU9X50_RATE_LOW_POWER,
   deriveMpu9x50GyroAccelRate,
   deriveMpu9x50RateOnEnableChange,
+  deriveLsm303AccelRate,
+  deriveLsm303MagRate,
+  deriveLsm303AccelConfigOnLowPowerChange,
+  deriveLsm303AccelConfigOnEnableChange,
+  deriveLsm303AccelConfigOnRateChange,
+  deriveLsm303MagConfig,
 } from './deriveRates.js';
-export type { Lis2dw12AccelDefaults } from './deriveRates.js';
+export type {
+  Lis2dw12AccelDefaults,
+  Lsm303Part,
+  Lsm303AccelSettings,
+  Lsm303MagSettings,
+} from './deriveRates.js';

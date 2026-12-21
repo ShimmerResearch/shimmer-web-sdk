@@ -229,6 +229,19 @@ function writeModelledFields(
     out[layout.idxSDMyTrialID] = t.id & 0xff;
     out[layout.idxSDNumOfShimmers] = t.numShimmers & 0xff;
   }
+  // DEV-1799: the error LEDs and the low-battery auto-stop, on the firmware that
+  // has each, and only when the config says: a hand-built config that predates
+  // them leaves the base image's bits alone.
+  const flags: [number | undefined, number, boolean | undefined][] = [
+    [layout.idxShowErrorLedsRtc, BIT_SHIFT.SHOW_ERROR_LEDS_RTC, t.showErrorLedsRtc],
+    [layout.idxShowErrorLedsSd, BIT_SHIFT.SHOW_ERROR_LEDS_SD, t.showErrorLedsSd],
+    [layout.idxLowBatteryAutoStop, BIT_SHIFT.LOW_BATTERY_AUTO_STOP, t.lowBatteryAutoStop],
+  ];
+  for (const [at, shift, value] of flags) {
+    if (at !== undefined && typeof value === 'boolean') {
+      setBitField(out, at, shift, MASK.ONE_BIT, value ? 1 : 0);
+    }
+  }
   // Byte 232, as given: a config parsed from a device carries the byte it had,
   // so an unedited write leaves it alone. Skipped for a hand-built config that
   // predates the field, rather than writing 0 over whatever the base holds.

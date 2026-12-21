@@ -606,6 +606,8 @@ export {
   parseInfoMem,
   generateInfoMem,
   applyTcxoRule,
+  applyCalibrationRules,
+  imuFamilyOfGeneration,
   deviceWriteDivergentRanges,
   compareInfoMemExcluding,
   resolveInfoMemLayout,
@@ -615,6 +617,9 @@ export {
   isSupportedEightByteDerivedSensors,
   isSupportedSdLogSync,
   isSdLoggingFirmware,
+  supportsShowErrorLedsRtc,
+  supportsShowErrorLedsSd,
+  supportsLowBatteryAutoStop,
   INFOMEM_SIZE,
   INFOMEM_PAGE_SIZE,
   INFOMEM_VALIDITY_BYTES,
@@ -631,6 +636,7 @@ export type {
   InfoMemLayout,
   GenerateInfoMemOptions,
   DeviceWriteDivergentRanges,
+  CalibrationRuleOptions,
 } from './devices/infomem/index.js';
 export {
   GENERAL_CALIBRATION_LENGTH as INFOMEM_GENERAL_CALIBRATION_LENGTH,
@@ -655,11 +661,23 @@ export {
   LIS2DW12_LOW_POWER_MAX_HZ,
   deriveLis2dw12AccelRate,
   deriveLis2dw12ConfigOnEnableChange,
+  deriveLis2dw12ConfigOnLowPowerChange,
   MPU9X50_RATE_LOW_POWER,
   deriveMpu9x50GyroAccelRate,
   deriveMpu9x50RateOnEnableChange,
+  deriveLsm303AccelRate,
+  deriveLsm303MagRate,
+  deriveLsm303AccelConfigOnLowPowerChange,
+  deriveLsm303AccelConfigOnEnableChange,
+  deriveLsm303AccelConfigOnRateChange,
+  deriveLsm303MagConfig,
 } from './devices/infomem/index.js';
-export type { Lis2dw12AccelDefaults } from './devices/infomem/index.js';
+export type {
+  Lis2dw12AccelDefaults,
+  Lsm303Part,
+  Lsm303AccelSettings,
+  Lsm303MagSettings,
+} from './devices/infomem/index.js';
 
 // Is the configured sensor output rate fast enough for the configured packet
 // rate? Two independent InfoMem fields that nothing in the firmware relates, so
@@ -691,6 +709,7 @@ export {
   readInfoMemFieldValue,
   writeInfoMemFieldValue,
   infoMemFieldsFor,
+  readWrAccelLowPower,
   inferShimmer3Generation,
 } from './devices/infomem/index.js';
 export type {
@@ -973,6 +992,11 @@ export {
   SENSOR_RULE_CONFLICTS,
   SR_BOARD,
   EXG_ANY_MASK,
+  DERIVED_PPG_BIT,
+  PPG_INPUT_KEYS,
+  PPG_DEFAULT_INPUT,
+  sensorRuleStateFromImage,
+  applyExpansionPowerRule,
 } from './devices/shimmer3/sensorRules.js';
 export type {
   SensorRuleKey,
@@ -984,6 +1008,7 @@ export type {
   SensorAvailability,
   SensorRuleDescription,
   SensorGate,
+  SensorRuleHardware,
 } from './devices/shimmer3/sensorRules.js';
 
 // ExG counts to millivolts, with the gain and reference read out of the chip's
@@ -1067,6 +1092,7 @@ export {
   canRecordPressesWith,
   joinButtonMode,
   withPressRecording,
+  withButtonMode,
   decodeButtonLogMode,
   encodeButtonLogMode,
   describeButtonLogMode,

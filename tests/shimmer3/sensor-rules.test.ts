@@ -57,6 +57,13 @@ describe('the conflict table', () => {
         'EXG+SENSOR_INT_A2',
         'EXG+SENSOR_INT_A0',
         'EXG+SENSOR_INT_A1',
+        // The GSR+ board's PPG (DEV-1799), from SensorPPG's lists.
+        'PPG+SENSOR_INT_A0',
+        'PPG+SENSOR_INT_A1',
+        'PPG+SENSOR_INT_A2',
+        'PPG+SENSOR_INT_A3',
+        'EXG+PPG',
+        'PPG+SENSOR_BRIDGE_AMP',
       ].sort(),
     );
   });
@@ -539,13 +546,13 @@ describe('sensorAvailability', () => {
     }
   });
 
-  it('only warns about an internal ADC line', () => {
-    // Java's per-line board lists are revision-specific and name boards this
-    // SDK's table does not carry, so refusing would reject working setups.
+  it('blocks an internal ADC line on a board that does not bring it out (DEV-1799)', () => {
+    // Each line now has the Java driver's own list, the 200 g board included,
+    // so a board not on it is refused as shimmer-host-core refuses it.
     const a = sensorAvailability('SENSOR_INT_A0', state({ boardId: SR_BOARD.IMU }));
-    expect(a.available).toBe(true);
-    expect(a.gate).toBe('warn');
-    expect(a.reason).toMatch(/internal expansion connector/);
+    expect(a.available).toBe(false);
+    expect(a.gate).toBe('block');
+    expect(a.reason).toMatch(/Proto3, GSR\+ or 200 g accelerometer board/);
   });
 
   it('permits everything before the device has said what it is', () => {
