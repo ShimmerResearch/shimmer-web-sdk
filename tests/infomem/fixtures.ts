@@ -125,10 +125,11 @@ export function fullFieldInfoMem(): Uint8Array {
   setBE32(b, 211, 0x5f0a0b0c); // config time
   b[215] = 7; // trial id
   b[216] = 3; // number of Shimmers
-  // ExperimentConfig0: buttonStart(5) | disableBluetooth(3) | syncWhenLogging(2)
-  // | masterShimmer(1), plus the unmodelled showErrorLedsSd(0)/Rwc(4) sentinels.
+  // ExperimentConfig0: buttonStart(5) | showErrorLedsRtc(4) | disableBluetooth(3)
+  // | syncWhenLogging(2) | masterShimmer(1) | showErrorLedsSd(0). The two LED
+  // bits are modelled since DEV-1799, where the firmware has them.
   b[217] = (1 << 5) | (1 << 4) | (1 << 3) | (1 << 2) | (1 << 1) | 1; // 0x3F
-  // ExperimentConfig1: singleTouch(7) | tcxo(4) | unmodelled lowBattStop(0)
+  // ExperimentConfig1: singleTouch(7) | tcxo(4) | lowBatteryAutoStop(0, DEV-1799)
   b[218] = (1 << 7) | (1 << 4) | 1; // 0x91
   b[219] = 60; // SD BT interval
   b[220] = 0x01; // estimated exp length MSB

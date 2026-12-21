@@ -335,6 +335,49 @@ export function withPressRecording(raw: number, userButtonEnable: boolean): numb
   return encodeButtonLogMode({ buttonMode, logTriggers, ttlInput });
 }
 
+/**
+ * The byte with its button mode (bits 0-2) set, as a button-mode control sets
+ * it (DEV-1799; shimmer-host-core's `button_mode` since DEV-1798).
+ *
+ * Out of "As before", undock starts logging only through the log triggers,
+ * which the firmware clears while the mode is "As before"
+ * (`ShimBtnLogMode_correct`). In it, undock started logging when Start Logging
+ * On Button Press (byte 217 bit 5, `userButtonEnable`) was off
+ * (`ShimBtnLogMode_doesUndockStartLogging`). So a byte leaving "As before" has
+ * its log triggers carry that on: "Host command or undock" where undock started
+ * logging, "Host command only" where it did not. Not where the host has set the
+ * triggers itself (`logTriggersSet`), and not for a byte that was not
+ * "As before", whose triggers stand. The Java driver leaves them at 0, so a
+ * unit it sets out of "As before" no longer starts logging at undock.
+ *
+ * A byte with bit 7 set, which the firmware reads as 0, starts from 0. The byte
+ * is not corrected otherwise: `applyButtonLogModeRules` makes the firmware's
+ * checks before a write.
+ *
+ * @param raw byte 232 as it stands
+ * @param buttonMode the mode chosen, {@link BUTTON_MODE}
+ * @param userButtonEnable byte 217 bit 5 as it stands
+ * @param logTriggersSet whether the host has set the log triggers since it read
+ *   the configuration
+ */
+export function withButtonMode(
+  raw: number,
+  buttonMode: number,
+  userButtonEnable: boolean,
+  logTriggersSet = false,
+): number {
+  const byte = raw & 0xff;
+  const wasLegacy = buttonModeOf(byte) === BUTTON_MODE.LEGACY;
+  const mode = Math.trunc(buttonMode) & BUTTON_LOG_MODE.BUTTON_MASK;
+  let out = byte & BUTTON_LOG_MODE.INVALID ? 0 : byte;
+  out = (out & ~BUTTON_LOG_MODE.BUTTON_MASK) | mode;
+  if (mode !== BUTTON_MODE.LEGACY && wasLegacy && !logTriggersSet) {
+    const triggers = userButtonEnable ? LOG_TRIGGERS.HOST : LOG_TRIGGERS.HOST_UNDOCK;
+    out = (out & ~BUTTON_LOG_MODE.TRIGGER_MASK) | (triggers << BUTTON_LOG_MODE.TRIGGER_SHIFT);
+  }
+  return out & 0xff;
+}
+
 /** The three settings byte 232 holds. */
 export interface ButtonLogModeSettings {
   /** Bits 0-2, {@link BUTTON_MODE}. */
