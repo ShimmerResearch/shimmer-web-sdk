@@ -7,6 +7,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.48] - 2026-12-21
+
+The first release since `0.4.1`. Versions `0.4.2` to `0.5.47` were vendoring bumps only, with no tag, release or package, so everything below arrived across them. The consoles ran them as the version their `sdk-source.json` records.
+
 ### Added
 
 - **`Shimmer3RClient` opts each connection in to the refused-log-start NACK** (DEV-1701). Firmware from log-and-stream-common DEV-1701 NACKs a `START_LOGGING` (0x92) or `START_SDBT` (0x70) that cannot start a log (docked, on USB power, no card, an SD file error, logging off in byte 232), but only for a connection that asks with `SET_FEATURE` (0xB7) feature `FEATURE_LOG_START_NACK` (4), `BT_FEATURE.LOG_START_NACK`. It is cleared on every connect and disconnect.
