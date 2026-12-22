@@ -142,7 +142,7 @@ const CONNECT_CANCELLED_MESSAGE = 'Connect cancelled: disconnect requested durin
  * TASK_CONFIG_OPER_PARSE and TASK_CONFIG_OPER_WRITE before TASK_SEND_RESPONSE),
  * so it comes only once they are up. On a Pulse+ (SR68-10, v2.02.000), whose
  * algorithm hub takes most of it, that was 2.7 s, 3.1 s with its IMU on as
- * well, and 3.7 s after a session of the firmware's own PPG (DEV-1784). Every
+ * well, and 3.8 s after a session of the firmware's own PPG (DEV-1784). Every
  * other request keeps the usual 3 s.
  */
 const SENSORS_START_TIMEOUT_MS = 10000;

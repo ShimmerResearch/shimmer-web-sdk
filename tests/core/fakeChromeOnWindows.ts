@@ -6,9 +6,15 @@ export const GATT_LOST = 'GATT Server is disconnected. Cannot retrieve services.
 /** How long Windows takes to let a link go once Chrome has: 3.1 to 3.5 s, measured. */
 const WINDOWS_RELEASE_MS = 3500;
 
+/** How soon after a link is up a disconnect leaves Windows holding it. Within
+ * 6 ms of it did, about every other time; 500 ms after it never did. */
+const TOO_SOON_MS = 100;
+
 export interface FakeChromeOptions {
   /** How many of the page's connections, from the first, drop as they open. Default 1. */
   drops?: number;
+  /** These of the page's connections drop once up, the first being 1: the letting go's, say. */
+  dropsAgain?: number[];
   /** Windows already holds the link, from before this page looked. */
   held?: boolean;
   /** How long `getPrimaryService` takes on a good link. */
@@ -19,22 +25,26 @@ export interface FakeChromeOptions {
 
 /**
  * A device in Chrome on Windows that misses the start of a connection, as
- * measured on an SR61-6 for shimmer-host-core (DEV-1842; its run record of
- * 2026-12-22). The connection drops before its services are found. Windows
- * opens it again by itself and holds it, although the page has been told it is
- * disconnected. From then on `connect()` resolves at once, `getPrimaryService`
- * never settles, and `disconnect()` does nothing until the page is connected
- * again. Once it does something, Windows takes a few seconds to let go, and a
- * lookup meanwhile ends in another drop.
+ * measured on an SR61-6 on 2026-12-22, for shimmer-host-core (DEV-1842) and
+ * through this SDK (DEV-1844). The connection drops before its services are
+ * found. Windows opens it again by itself and holds it, although the page has
+ * been told it is disconnected. From then on `connect()` resolves at once,
+ * `getPrimaryService` never settles, and `disconnect()` does nothing until the
+ * page is connected again. Once it does something, Windows takes a few seconds
+ * to let go, and a lookup meanwhile ends in another drop. But a disconnect made
+ * as soon as the link is up leaves Windows holding it, and later lookups work.
  *
  * `calls` is what the page asked for, in order. Runs on vitest's fake timers.
  */
 export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
-  const { drops = 1, findMs = 0, answer } = opts;
+  const { drops = 1, dropsAgain = [], findMs = 0, answer } = opts;
   const calls: string[] = [];
   const target = new EventTarget();
   let connected = false;
   let held = opts.held ?? false;
+  // The page's lookups never settle: from a drop until it has disconnected.
+  let deaf = held;
+  let upAt = 0;
   let connects = 0;
   let goneAt = 0;
   let inRange = true;
@@ -82,9 +92,10 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       if (!inRange) await new Promise<void>((r) => waiting.push(r));
       const n = ++connects;
       connected = true;
-      if (n <= drops) {
+      upAt = Date.now();
+      if (n <= drops || dropsAgain.includes(n)) {
         setTimeout(() => {
-          held = inRange;
+          held = deaf = inRange;
           down();
         }, 5);
       }
@@ -93,14 +104,17 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     disconnect() {
       calls.push(connected ? 'disconnect' : 'disconnect, ignored');
       if (!connected) return;
-      if (held) goneAt = Date.now() + WINDOWS_RELEASE_MS;
-      held = false;
+      deaf = false;
+      if (held && Date.now() - upAt >= TOO_SOON_MS) {
+        goneAt = Date.now() + WINDOWS_RELEASE_MS;
+        held = false;
+      }
       down();
     },
     async getPrimaryService() {
       if (connects <= drops) await sleep(10);
       if (!connected) throw lost();
-      if (held) return new Promise<never>(() => {});
+      if (deaf) return new Promise<never>(() => {});
       const left = goneAt - Date.now();
       if (left > 0) {
         await sleep(left);
@@ -132,7 +146,7 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     /** The device goes out of reach: `connect()` stays pending until it is back. */
     leave: () => {
       inRange = false;
-      held = false;
+      held = deaf = false;
     },
     comeBack: () => {
       inRange = true;

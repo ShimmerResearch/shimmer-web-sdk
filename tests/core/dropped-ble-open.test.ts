@@ -61,6 +61,14 @@ describe('a BLE connection that drops as it opens, in Chrome on Windows', () => 
     expect(held()).toBe(false);
   });
 
+  it('is let go of when the connection made for that drops too', async () => {
+    const { device, calls, held } = fakeChromeOnWindows({ dropsAgain: [2] });
+    watch(transportTo(device).connect());
+    await pass(10_000);
+    expect(calls).toEqual(['connect', 'connect', 'connect', 'disconnect']);
+    expect(held()).toBe(false);
+  });
+
   it('reports the drop, and not the letting go', async () => {
     const { device } = fakeChromeOnWindows();
     const t = transportTo(device);

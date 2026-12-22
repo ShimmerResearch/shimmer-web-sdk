@@ -180,7 +180,7 @@ rejected `connect()` reports it.
 
 `startStreaming()` and `writeOperationalConfig()` can take a few seconds. The
 firmware acknowledges both only once the sensors are up, which on a Pulse+ has
-taken up to 3.7 s. The SDK waits 10 s for it.
+taken up to 3.8 s. The SDK waits 10 s for it.
 
 ## Calibrated Streaming
 
@@ -854,8 +854,7 @@ client.onDisconnect = () => {
 
 `HARDWARE-VERIFY:` the loop and the resume rule are tested against fakes and
 the firmware source; reconnecting a real sensor over BLE and Classic Bluetooth
-from Chrome has not been run yet. Nor has the letting go in Chrome on Windows,
-through this SDK.
+from Chrome has not been run yet.
 
 ## Building
 

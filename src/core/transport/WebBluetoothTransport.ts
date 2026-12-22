@@ -143,6 +143,9 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private _notifyIsAcknowledged = false;
   /** The `connect()` now running, if any. */
   private _opening: Opening | null = null;
+  /** The last `connect()` left its link to be let go of: it is no longer this
+   * transport's to close. */
+  private _linkGivenUp = false;
 
   private readonly _notifyCbs = new Set<(data: Uint8Array) => void>();
   private readonly _flowCbs = new Set<(data: Uint8Array) => void>();
@@ -228,6 +231,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
     const device = this._device;
     await Promise.race([opening.whenEnded, whenLetGo(device)]);
     const isLatestTry = beginTry(device);
+    this._linkGivenUp = false;
 
     // Register the link-drop listener before connecting so an immediate drop is
     // never missed.
@@ -295,6 +299,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (!opening.ended && (timedOut || !server.connected)) {
         // This connection is over, and the letting go makes one of its own.
         device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+        this._linkGivenUp = true;
         letGo(device);
       }
       throw e;
@@ -379,7 +384,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      if (this._device?.gatt?.connected) this._device.gatt.disconnect();
+      if (!this._linkGivenUp && this._device?.gatt?.connected) this._device.gatt.disconnect();
     } finally {
       this._server = null;
       this._service = null;
