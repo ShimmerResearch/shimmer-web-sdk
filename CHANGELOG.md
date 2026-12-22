@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.49] - 2026-12-22
+
 ### Fixed
 
 - **A BLE connection that drops as it opens no longer blocks the ones after it, in Chrome on Windows** (DEV-1844). A sensor can miss the start of a connection, which then drops within about 100 ms (HCI reason 0x3E). A try made while Windows still held the link, which was about 27 s when measured, then waited forever.
@@ -18,7 +20,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **`setVerisenseDfuModeWithRetry()` and `updateVerisenseDfuImageWithRetry()` retry after such a drop,** on every platform, letting go first on Windows. They gave up, because the DFU library reports every failed lookup as "Unable to find DFU service". A device on a live link without the service is still not retried.
   - **`VerisenseBleDevice` no longer announces a link that never opened:** a drop during `connect()`, before `connected`, emits no `disconnected` event and does not call `onDisconnect`. The rejected `connect()` reports it. A host that lets go of the client on `disconnected`, as the Verisense Device Console does, would otherwise ignore the link that `connectWithRetry()` opened next.
   - **Checked on an SR61-6** (Chrome 159, Windows 11), made to drop the link as Chrome connected, with the radio traced. The next try connected in 5 of 5, in 6.5 to 6.9 s, and Windows let go in 10 of 10. The SDK before this was still pending after 45 s. The DFU helpers, a Shimmer3R and the 45 s limit have not been tried on hardware: `heldLink.ts` carries a `HARDWARE-VERIFY:` marker for them.
-  - **`shimmer-host-core`** lets go in the same way (DEV-1842), but without the half second. That is owed to it.
+  - **`shimmer-host-core`** lets go in the same way, the half second included (DEV-1842).
 
 - **`VerisenseBleDevice` waits 10 s, not 3 s, for the ACK of a stream's start or stop and of an operational-configuration write** (DEV-1784). The firmware sends that ACK only once the sensors are up. On a Pulse+ (SR68-10, v2.02.000) it took 2.7 s, 3.1 s with the IMU on as well, and 3.8 s after a session of the firmware's own PPG. So `setStreamingMode()`, `startStreaming()` and `writeOperationalConfig()` could fail with "Request timeout" although the sensor did as asked.
   - Every other request still waits 3 s, or what the caller passes. The longer timeout that `connectWithRetry()` sets while it connects is unchanged.
