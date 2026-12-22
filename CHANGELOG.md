@@ -13,6 +13,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Why:** Windows sometimes opens such a link again by itself, within about 10 ms, and holds it. `gatt.connect()` then resolves at once and `getPrimaryService()` never settles. The SDK waited its full 45 s before letting go.
   - **Now:** after a drop, a connection that is there in under 30 ms has 3 s to find its services, then is let go of. `connect()` rejects with "The device's services were not found within 3 s", and `connectWithRetry()` tries again. Every other connection still has 45 s, and so does the try after one that was cut short.
   - **It is in `WebBluetoothTransport`,** so every client that uses it has it. On other platforms nothing changes.
+  - **Checked on an SR61-6** (Chrome 159, Windows 11) in the Verisense Device Console, with its live link dropped 80 times. Windows held 11, and those were back in 11.5 to 12.5 s, or 17.4 s once where the next connection dropped as it opened. With 0.5.49 the two that were waited out took 54 s. No good link was cut short. A Shimmer3R has not been tried.
+  - **A page that connects again within about 0.2 s of the drop** can still wait 45 s, because the held link is not up yet and looks like any other. `startAutoReconnect` waits 1 s.
+  - **`shimmer-host-core`** gets the same rule under DEV-1842.
 - **A transport no longer reports the drops of later connections** (DEV-1848). The browser reports a drop on the device, and a transport went on listening after its own link had dropped. So a client that was never disconnected emitted `disconnected` again when the next client's link dropped, and before that client did. A transport that is connected again reports its new link's drop, as before.
 
 ## [0.5.49] - 2026-12-22

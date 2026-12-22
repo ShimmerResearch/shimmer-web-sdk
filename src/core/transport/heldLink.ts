@@ -29,9 +29,13 @@
  * in 10 of 10, and the next try connected in 5 of 5. Without the cure it was
  * still pending after 45 s.
  *
- * HARDWARE-VERIFY: not exercised on hardware through the DFU helpers, with a
- * Shimmer3R, or after a service that was never found. Not seen, and not looked
- * for, on another platform.
+ * Its live link was then dropped 80 times. Windows held it 11 times, and it was
+ * let go of each time: back in 11.5 to 12.5 s, or 17.4 s once where the next
+ * connection dropped as it opened. The others took 3.4 to 4.4 s, or 9.5 s where
+ * that happened. No good link was cut short.
+ *
+ * HARDWARE-VERIFY: not exercised on hardware through the DFU helpers, or with a
+ * Shimmer3R. Not seen, and not looked for, on another platform.
  *
  * Package-internal: not exported from the package.
  */
@@ -53,8 +57,9 @@ const HOLD_MS = 500;
 const LET_GO_TRIES = 3;
 
 /** A connection made in less than this was up already. After a drop, a held one
- * took 0 to 1 ms, 3 times, and one that Chrome had to open took 73 ms or more,
- * 32 times. */
+ * took 0 to 2 ms, 14 times, and one that Chrome had to open took 77 ms or more,
+ * 123 times. Within about 0.2 s of the drop, a held one can still be coming up,
+ * and is not told apart: `startAutoReconnect` waits longer than that. */
 const AT_ONCE_MS = 30;
 
 interface DeviceLink {

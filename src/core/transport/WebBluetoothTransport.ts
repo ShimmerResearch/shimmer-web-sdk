@@ -18,7 +18,7 @@ const FIND_SERVICE_TIMEOUT_MS = 45000;
 
 /**
  * The same, on a connection that looks like one Windows holds after a drop
- * (DEV-1848). On a good link after a drop they took 0.5 to 0.63 s, 32 times. If
+ * (DEV-1848). On a good link after a drop they took 0.5 to 0.71 s, 117 times. If
  * such a link is good after all but slower than this, the next one has the full
  * time.
  */
