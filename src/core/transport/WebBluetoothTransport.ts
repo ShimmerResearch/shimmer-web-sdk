@@ -1,4 +1,5 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
+import { beginTry, letGo, whenLetGo } from './heldLink.js';
 import type {
   ShimmerTransport,
   ShimmerTransportKind,
@@ -6,6 +7,37 @@ import type {
   TransportWriteOptions,
   Unsubscribe,
 } from './types.js';
+
+/**
+ * How long a connected device's service may take to be found. It takes a second
+ * or two, or never settles at all where Windows holds a link the page knows
+ * nothing of. As long as `VerisenseBleDevice.connectWithRetry` allows a user to
+ * type a passkey, so that it cannot cut a pairing short.
+ */
+const FIND_SERVICE_TIMEOUT_MS = 45000;
+
+/** One {@link WebBluetoothTransport.connect}, which a `disconnect()` ends. */
+interface Opening {
+  ended: boolean;
+  end(): void;
+  /** Rejects when the connection is ended; never resolves. */
+  readonly whenEnded: Promise<never>;
+}
+
+function newOpening(): Opening {
+  let reject!: (e: Error) => void;
+  const whenEnded = new Promise<never>((_resolve, r) => (reject = r));
+  // Not always waited on: an end nobody waits for is no unhandled rejection.
+  whenEnded.catch(() => {});
+  return {
+    ended: false,
+    whenEnded,
+    end() {
+      this.ended = true;
+      reject(new Error('The transport was disconnected while it was connecting'));
+    },
+  };
+}
 
 /** Constructor options for {@link WebBluetoothTransport}. */
 export interface WebBluetoothTransportOptions {
@@ -109,6 +141,11 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private _notifyChar: BluetoothRemoteGATTCharacteristic | null = null;
   private _rxFlowChar: BluetoothRemoteGATTCharacteristic | null = null;
   private _notifyIsAcknowledged = false;
+  /** The `connect()` now running, if any. */
+  private _opening: Opening | null = null;
+  /** The last `connect()` left its link to be let go of: it is no longer this
+   * transport's to close. */
+  private _linkGivenUp = false;
 
   private readonly _notifyCbs = new Set<(data: Uint8Array) => void>();
   private readonly _flowCbs = new Set<(data: Uint8Array) => void>();
@@ -164,7 +201,25 @@ export class WebBluetoothTransport implements ShimmerTransport {
     if (this._debug) console.log(this._logTag, ...args);
   }
 
+  /**
+   * Choose the device if there is none yet, connect to it and subscribe.
+   *
+   * A connection that drops before its service is found fails at once. In
+   * Chrome on Windows it is then let go of, which takes about 5 s, and the next
+   * `connect()` to the same device, through any transport, waits for that: see
+   * `heldLink.ts`. A service still not found after 45 s fails the connection
+   * too. {@link disconnect} ends a `connect()` that is running.
+   */
   async connect(): Promise<void> {
+    const opening = (this._opening = newOpening());
+    try {
+      await this._open(opening);
+    } finally {
+      if (this._opening === opening) this._opening = null;
+    }
+  }
+
+  private async _open(opening: Opening): Promise<void> {
     if (!this._device) {
       const requestOpts: RequestDeviceOptions = this._requestDeviceOptions ?? {
         filters: [{ services: [this._serviceUUID] }],
@@ -173,12 +228,23 @@ export class WebBluetoothTransport implements ShimmerTransport {
       this._device = await navigator.bluetooth.requestDevice(requestOpts);
     }
 
+    const device = this._device;
+    await Promise.race([opening.whenEnded, whenLetGo(device)]);
+    const isLatestTry = beginTry(device);
+    this._linkGivenUp = false;
+
     // Register the link-drop listener before connecting so an immediate drop is
     // never missed.
-    this._device.addEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+    device.addEventListener('gattserverdisconnected', this._onGattServerDisconnected);
 
-    this._server = await this._device.gatt!.connect();
-    this._service = await this._server.getPrimaryService(this._serviceUUID);
+    const server = await device.gatt!.connect();
+    if (opening.ended) {
+      // Connected after disconnect(), which had no link to close.
+      if (isLatestTry()) server.disconnect();
+      return opening.whenEnded;
+    }
+    this._server = server;
+    this._service = await this._findService(device, server, opening);
     this._writeChar = await this._service.getCharacteristic(this._writeCharUUID);
     this._notifyChar = await this._resolveNotifyCharacteristic();
 
@@ -204,6 +270,42 @@ export class WebBluetoothTransport implements ShimmerTransport {
       this._device.name ?? '(unnamed)',
       this._notifyIsAcknowledged ? '(acknowledged/indicate subscription)' : '(notify subscription)',
     );
+  }
+
+  /** The service, or the connection failed and closed if it is not to be found. */
+  private async _findService(
+    device: BluetoothDevice,
+    server: BluetoothRemoteGATTServer,
+    opening: Opening,
+  ): Promise<BluetoothRemoteGATTService> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        const seconds = FIND_SERVICE_TIMEOUT_MS / 1000;
+        reject(new Error(`The device's services were not found within ${seconds} s`));
+      }, FIND_SERVICE_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([
+        server.getPrimaryService(this._serviceUUID),
+        timeout,
+        opening.whenEnded,
+      ]);
+    } catch (e) {
+      // Not after disconnect(), which closes the link itself; nor for a device
+      // on a live link that does not have the service.
+      if (!opening.ended && (timedOut || !server.connected)) {
+        // This connection is over, and the letting go makes one of its own.
+        device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+        this._linkGivenUp = true;
+        letGo(device);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -258,6 +360,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
   }
 
   async disconnect(): Promise<void> {
+    this._opening?.end();
     try {
       if (this._notifyChar) {
         try {
@@ -281,7 +384,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      if (this._device?.gatt?.connected) this._device.gatt.disconnect();
+      if (!this._linkGivenUp && this._device?.gatt?.connected) this._device.gatt.disconnect();
     } finally {
       this._server = null;
       this._service = null;

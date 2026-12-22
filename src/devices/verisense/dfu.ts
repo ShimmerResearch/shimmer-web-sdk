@@ -18,6 +18,8 @@
  * reported through an `onStatus` callback; no DOM access happens here.
  */
 
+import { beginTry, letGo, whenLetGo } from '../../core/transport/heldLink.js';
+
 /**
  * Transient connection/BLE-stack errors worth retrying. "unknown reason"
  * (NotSupportedError) is Chrome-on-Windows' generic wrapper for any GATT
@@ -28,6 +30,19 @@
  */
 export const VERISENSE_DFU_TRANSIENT_ERROR_REGEX =
   /unreachable|networkerror|gatt server|disconnected|no longer in range|connection|unknown reason|notsupportederror/i;
+
+/**
+ * Whether a DFU library call failed because the link dropped before its
+ * services were found. The error alone cannot say: the library gives every
+ * failed lookup as "Unable to find DFU service", which on a link that is still
+ * up means what it says.
+ */
+function droppedAsItOpened(device: BluetoothDevice, error: unknown): boolean {
+  return (
+    /unable to find dfu service|cannot retrieve services/i.test(String(error)) &&
+    device.gatt?.connected === false
+  );
+}
 
 /** Total attempts (first try + retries) for the DFU connection-retry helpers. */
 export const VERISENSE_DFU_CONNECT_ATTEMPTS = 3;
@@ -321,8 +336,9 @@ function normalizeAttempts(attempts: number | undefined): number {
  * `SecureDfu.update()` with retries on connection-level errors. Combined
  * (SoftDevice+bootloader+application) packages transfer in two parts with a
  * device reset in between; the reconnect for part 2 can fail while the device
- * is still rebooting, so transient errors retry after a settle delay. DFU
- * protocol errors are not retried.
+ * is still rebooting, so transient errors retry after a settle delay. So does
+ * a link that dropped before its services were found, once Windows has let go
+ * of it (DEV-1844). DFU protocol errors are not retried.
  */
 export async function updateVerisenseDfuImageWithRetry(
   dfu: SecureDfuLike,
@@ -334,10 +350,14 @@ export async function updateVerisenseDfuImageWithRetry(
   const retryDelayMs = options.retryDelayMs ?? VERISENSE_DFU_RETRY_DELAY_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
     try {
+      await whenLetGo(device);
+      beginTry(device);
       await dfu.update(device, image.initData, image.imageData);
       return;
     } catch (error) {
-      const transient = VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));
+      const dropped = droppedAsItOpened(device, error);
+      if (dropped) letGo(device);
+      const transient = dropped || VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));
       if (attemptsRemaining <= 1 || !transient) throw error;
       const attemptLabel = verisenseDfuAttemptLabel(attemptsRemaining, totalAttempts);
       options.onRetry?.({ stage: 'update', attemptsRemaining, attemptLabel, error });
@@ -354,9 +374,11 @@ export async function updateVerisenseDfuImageWithRetry(
  * fails with "GATT operation failed for unknown reason", typically on the
  * first GATT operation after a connect that follows a disconnect. Before each
  * retry the GATT connection is fully torn down so the next attempt starts
- * from a clean link. Protocol errors (e.g. "Unsupported device") are not
- * retried. Resolves like setDfuMode: the device when it is already in
- * bootloader mode, or null after the buttonless reboot command has been sent.
+ * from a clean link. In Chrome on Windows, a link that dropped before its
+ * services were found is let go of first, which takes about 5 s (DEV-1844).
+ * Protocol errors (e.g. "Unsupported device") are not retried. Resolves like
+ * setDfuMode: the device when it is already in bootloader mode, or null after
+ * the buttonless reboot command has been sent.
  */
 export async function setVerisenseDfuModeWithRetry(
   dfu: SecureDfuLike,
@@ -368,16 +390,21 @@ export async function setVerisenseDfuModeWithRetry(
   const timeoutMs = options.setDfuModeTimeoutMs ?? VERISENSE_DFU_SET_MODE_TIMEOUT_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
     try {
+      await whenLetGo(device);
+      beginTry(device);
       const result = await promiseWithTimeout(dfu.setDfuMode(device), timeoutMs, 'Enter DFU mode');
       return result ?? null;
     } catch (error) {
-      const transient = VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));
+      const dropped = droppedAsItOpened(device, error);
+      if (dropped) letGo(device);
+      const transient = dropped || VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));
       if (attemptsRemaining <= 1 || !transient) throw error;
       const attemptLabel = verisenseDfuAttemptLabel(attemptsRemaining, totalAttempts);
       options.onRetry?.({ stage: 'set-dfu-mode', attemptsRemaining, attemptLabel, error });
       options.onStatus?.(`Connection hiccup - retrying (${attemptLabel})...`);
-      // Full connection-state reset so the retry starts from a clean link.
-      if (device.gatt?.connected) {
+      // Full connection-state reset so the retry starts from a clean link. One
+      // that dropped is being let go of already.
+      if (!dropped && device.gatt?.connected) {
         device.gatt.disconnect();
       }
       await delay(retryDelayMs);
