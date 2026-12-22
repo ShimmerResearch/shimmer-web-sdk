@@ -7,6 +7,24 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A BLE connection that drops as it opens no longer blocks the ones after it, in Chrome on Windows** (DEV-1844). A sensor can miss the start of a connection, which then drops within about 100 ms (HCI reason 0x3E). A try made while Windows still held the link, which was about 27 s when measured, then waited forever.
+  - **Why:** Windows opens the link again by itself and holds it, after Chrome has told the page it is gone. `gatt.connect()` then resolves at once, `getPrimaryService()` never settles, and `gatt.disconnect()` does nothing, because the page is not connected.
+  - **Now:** after such a drop, on Windows, the SDK connects, disconnects, and gives Windows 5 s to let go. The failed `connect()` still rejects at once. The next one to that device waits for the letting go, whichever client or transport makes it. It happens with no retry to come as well, because a device that is held cannot be found again. It does not happen after `disconnect()`.
+  - **It is in `WebBluetoothTransport`,** so `Shimmer3RClient` has it as well as `VerisenseBleDevice`, and so does a `Shimmer3Client` given that transport.
+  - **A service that is never found fails the connection after 45 s,** where `connect()` waited forever. It is as long as `connectWithRetry()` allows for a passkey. `connectWithRetry()` tries again after it.
+  - **`disconnect()` ends a `connect()` that is running.** The connect rejects with "The transport was disconnected while it was connecting", and a link that opens after all is closed. It could stay pending, or open the link after the disconnect.
+  - **`setVerisenseDfuModeWithRetry()` and `updateVerisenseDfuImageWithRetry()` retry after such a drop,** on every platform, letting go first on Windows. They gave up, because the DFU library reports every failed lookup as "Unable to find DFU service". A device on a live link without the service is still not retried.
+  - **`VerisenseBleDevice` no longer announces a link that never opened:** a drop during `connect()`, before `connected`, emits no `disconnected` event and does not call `onDisconnect`. The rejected `connect()` reports it. A host that lets go of the client on `disconnected`, as the Verisense Device Console does, would otherwise ignore the link that `connectWithRetry()` opened next.
+  - Tested against a fake of what was measured for `shimmer-host-core` (Chrome 159, SR61-6). It has not been run on a sensor through this SDK: `heldLink.ts` carries a `HARDWARE-VERIFY:` marker.
+  - **`shimmer-host-core`** already lets go in the same way (DEV-1842).
+
+- **`VerisenseBleDevice` waits 10 s, not 3 s, for the ACK of a stream's start or stop and of an operational-configuration write** (DEV-1784). The firmware sends that ACK only once the sensors are up. On a Pulse+ (SR68-10, v2.02.000) it took 2.7 s, 3.1 s with the IMU on as well, and 3.7 s after a session of the firmware's own PPG. So `setStreamingMode()`, `startStreaming()` and `writeOperationalConfig()` could fail with "Request timeout" although the sensor did as asked.
+  - Every other request still waits 3 s, or what the caller passes. The longer timeout that `connectWithRetry()` sets while it connects is unchanged.
+  - Either of these two requests now fails as soon as the link drops, rather than holding up the next connection's requests for the rest of its 10 s.
+  - **`shimmer-host-core`** already waits 10 s for both (DEV-1842).
+
 ## [0.5.48] - 2026-12-21
 
 The first release since `0.4.1`. Versions `0.4.2` to `0.5.47` were vendoring bumps only, with no tag, release or package, so everything below arrived across them. The consoles ran them as the version their `sdk-source.json` records.

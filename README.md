@@ -173,6 +173,15 @@ the link itself works perfectly well.
 </script>
 ```
 
+`connect()` makes one try. `connectWithRetry()` makes up to three, and is the
+one to use where a passkey may have to be typed or a connection may drop as it
+opens. A drop before `connected` is not announced as `disconnected`: the
+rejected `connect()` reports it.
+
+`startStreaming()` and `writeOperationalConfig()` can take a few seconds. The
+firmware acknowledges both only once the sensors are up, which on a Pulse+ has
+taken up to 3.7 s. The SDK waits 10 s for it.
+
 ## Calibrated Streaming
 
 Every channel a Shimmer3 or Shimmer3R streams reaches `onStreamFrame` twice: as
@@ -820,6 +829,12 @@ client.onDisconnect = () => {
   stale, can stay pending forever (DEV-845). An overrun try is abandoned: its
   `signal` aborts and `abandon` is called. If it succeeds anyway, `abandon` is
   called again with `late: true`, so the link it opened can be closed.
+- **A BLE connection can drop as it opens,** when the sensor misses the start
+  of it. `connect()` then rejects at once. In Chrome on Windows, Windows holds
+  on to the link after such a drop, and every later try would hang, so the SDK
+  lets go of it first: the next `connect()` to that device waits up to about
+  7 s before it begins (DEV-1844). Nothing needs calling for this, and the
+  30 s deadline leaves room for it.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.
@@ -839,7 +854,8 @@ client.onDisconnect = () => {
 
 `HARDWARE-VERIFY:` the loop and the resume rule are tested against fakes and
 the firmware source; reconnecting a real sensor over BLE and Classic Bluetooth
-from Chrome has not been run yet.
+from Chrome has not been run yet. Nor has the letting go in Chrome on Windows,
+through this SDK.
 
 ## Building
 
@@ -912,6 +928,7 @@ src/
     transport/                  ← pluggable byte-pipe layer
       types.ts                  ← ShimmerTransport interface + capabilities
       WebBluetoothTransport.ts  ← Web Bluetooth GATT transport (default web)
+      heldLink.ts               ← lets go of a BLE link Windows holds after a drop
       WebSerialTransport.ts     ← Web Serial (USB) transport
       LoopbackTransport.ts      ← in-memory transport for tests
   devices/

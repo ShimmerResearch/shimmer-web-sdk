@@ -1,0 +1,149 @@
+import { vi } from 'vitest';
+
+/** Chrome's own words for a lookup on a link that has gone. */
+export const GATT_LOST = 'GATT Server is disconnected. Cannot retrieve services.';
+
+/** How long Windows takes to let a link go once Chrome has: 3.1 to 3.5 s, measured. */
+const WINDOWS_RELEASE_MS = 3500;
+
+export interface FakeChromeOptions {
+  /** How many of the page's connections, from the first, drop as they open. Default 1. */
+  drops?: number;
+  /** Windows already holds the link, from before this page looked. */
+  held?: boolean;
+  /** How long `getPrimaryService` takes on a good link. */
+  findMs?: number;
+  /** The device's answer to a write, sent as one notification. */
+  answer?: (bytes: Uint8Array) => Uint8Array | null;
+}
+
+/**
+ * A device in Chrome on Windows that misses the start of a connection, as
+ * measured on an SR61-6 for shimmer-host-core (DEV-1842; its run record of
+ * 2026-12-22). The connection drops before its services are found. Windows
+ * opens it again by itself and holds it, although the page has been told it is
+ * disconnected. From then on `connect()` resolves at once, `getPrimaryService`
+ * never settles, and `disconnect()` does nothing until the page is connected
+ * again. Once it does something, Windows takes a few seconds to let go, and a
+ * lookup meanwhile ends in another drop.
+ *
+ * `calls` is what the page asked for, in order. Runs on vitest's fake timers.
+ */
+export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
+  const { drops = 1, findMs = 0, answer } = opts;
+  const calls: string[] = [];
+  const target = new EventTarget();
+  let connected = false;
+  let held = opts.held ?? false;
+  let connects = 0;
+  let goneAt = 0;
+  let inRange = true;
+  let waiting: (() => void)[] = [];
+
+  const lost = () => Object.assign(new Error(GATT_LOST), { name: 'NetworkError' });
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const down = () => {
+    if (!connected) return;
+    connected = false;
+    target.dispatchEvent(new Event('gattserverdisconnected'));
+  };
+
+  const characteristic = () =>
+    Object.assign(new EventTarget(), {
+      properties: { notify: true, write: true },
+      value: null as DataView | null,
+      startNotifications: async () => undefined,
+      stopNotifications: async () => undefined,
+    });
+  const notifyChar = characteristic();
+  const write = async (value: ArrayBuffer | ArrayBufferView): Promise<void> => {
+    if (!connected) throw lost();
+    const bytes = ArrayBuffer.isView(value)
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice()
+      : new Uint8Array(value).slice();
+    const reply = answer?.(bytes);
+    if (!reply) return;
+    setTimeout(() => {
+      notifyChar.value = new DataView(reply.slice().buffer);
+      notifyChar.dispatchEvent(new Event('characteristicvaluechanged'));
+    }, 1);
+  };
+  const writeChar = Object.assign(characteristic(), {
+    writeValue: write,
+    writeValueWithoutResponse: write,
+  });
+
+  const gatt = {
+    get connected() {
+      return connected;
+    },
+    async connect() {
+      calls.push('connect');
+      if (!inRange) await new Promise<void>((r) => waiting.push(r));
+      const n = ++connects;
+      connected = true;
+      if (n <= drops) {
+        setTimeout(() => {
+          held = inRange;
+          down();
+        }, 5);
+      }
+      return gatt;
+    },
+    disconnect() {
+      calls.push(connected ? 'disconnect' : 'disconnect, ignored');
+      if (!connected) return;
+      if (held) goneAt = Date.now() + WINDOWS_RELEASE_MS;
+      held = false;
+      down();
+    },
+    async getPrimaryService() {
+      if (connects <= drops) await sleep(10);
+      if (!connected) throw lost();
+      if (held) return new Promise<never>(() => {});
+      const left = goneAt - Date.now();
+      if (left > 0) {
+        await sleep(left);
+        down();
+        throw lost();
+      }
+      if (findMs) await sleep(findMs);
+      if (!connected) throw lost();
+      calls.push('found');
+      return {
+        getCharacteristic: async (uuid: string) => (uuid === 'write' ? writeChar : notifyChar),
+      };
+    },
+  };
+
+  const device = Object.assign(target, {
+    id: 'fake',
+    name: 'Verisense-00-FAKE',
+    gatt,
+  }) as unknown as BluetoothDevice;
+
+  return {
+    device,
+    calls,
+    writeChar,
+    notifyChar,
+    /** Windows holds the link, whatever the page has been told. */
+    held: () => held,
+    /** The device goes out of reach: `connect()` stays pending until it is back. */
+    leave: () => {
+      inRange = false;
+      held = false;
+    },
+    comeBack: () => {
+      inRange = true;
+      const was = waiting;
+      waiting = [];
+      was.forEach((r) => r());
+    },
+  };
+}
+
+/** Makes the browser say it runs on `platform`. Undo with `vi.unstubAllGlobals()`. */
+export function runOn(platform: 'Windows' | 'macOS'): void {
+  vi.stubGlobal('navigator', { userAgentData: { platform } });
+}

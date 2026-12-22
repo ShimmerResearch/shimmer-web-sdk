@@ -136,6 +136,17 @@ import { describePlatformSupport, transportAdvice } from '../../core/platformSup
 // property) so it always aborts the retry loop.
 const CONNECT_CANCELLED_MESSAGE = 'Connect cancelled: disconnect requested during connect attempt.';
 
+/**
+ * How long a stream's start and a write of the operational configuration wait
+ * for their ACK. The firmware queues it behind the sensors' start (main.c runs
+ * TASK_CONFIG_OPER_PARSE and TASK_CONFIG_OPER_WRITE before TASK_SEND_RESPONSE),
+ * so it comes only once they are up. On a Pulse+ (SR68-10, v2.02.000), whose
+ * algorithm hub takes most of it, that was 2.7 s, 3.1 s with its IMU on as
+ * well, and 3.7 s after a session of the firmware's own PPG (DEV-1784). Every
+ * other request keeps the usual 3 s.
+ */
+const SENSORS_START_TIMEOUT_MS = 10000;
+
 /** A NUL-padded ASCII field of a .msbl header, up to its first NUL, with any
  * unprintable byte shown as `\xNN` so a wrong file reads clearly in an error. */
 function msblAscii(img: Uint8Array, off: number, len: number): string {
@@ -219,6 +230,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   rx: BluetoothRemoteGATTCharacteristic | null = null;
   port: SerialPort | null = null;
   private _suppressDisconnectedEvent = false;
+  // The transport is still opening its link: a drop now fails connect(), which
+  // is what reports it.
+  private _transportOpening = false;
 
   // Protocol state
   private _mode: DeviceMode = 'idle';
@@ -427,11 +441,17 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     const kind: TransportKind = this._transportKind === 'serial' ? 'serial' : 'ble';
     this._mode = 'idle';
     // A running test report or throughput test ends with the link. A pending
-    // request is left to time out: connectWithRetry() retries on that.
+    // request is left to time out: connectWithRetry() retries on that. Not one
+    // that waits for the sensors: for its longer wait it would refuse every
+    // other request, the next connection's among them.
     this._endCapture?.(reason ?? new Error('Disconnected'), true);
+    if (this._pending?.endsWithLink) this._rejectPending(reason ?? new Error('Disconnected'));
     this._transportKind = null;
-    if (this._suppressDisconnectedEvent) {
-      // Application-initiated teardown is not a fault for either channel.
+    if (this._suppressDisconnectedEvent || this._transportOpening) {
+      // Application-initiated teardown is not a fault for either channel. Nor
+      // is a link lost before it opened: no `connected` was emitted for it, and
+      // a host that dropped the client on `disconnected` would miss the link
+      // that connectWithRetry() then opens (DEV-1844).
       this._suppressDisconnectNotification();
       return;
     }
@@ -500,7 +520,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     const transport = opts.transport ?? this._injectedTransport ?? this._makeWebBleTransport(opts);
     this._wireTransport(transport);
 
-    await transport.connect();
+    this._transportOpening = true;
+    try {
+      await transport.connect();
+    } finally {
+      this._transportOpening = false;
+    }
     this._mirrorTransportHandles();
 
     /* The name the link reported, and no invented one where it reported none:
@@ -621,7 +646,10 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
         const msg = e instanceof Error ? e.message : String(e);
         const isRequestTimeout = /request timeout/i.test(msg);
-        const isGattDisconnected = /gatt server is disconnected/i.test(msg);
+        // The second is WebBluetoothTransport giving up on a link that is up but
+        // whose services are never found; it has closed the link.
+        const isGattDisconnected =
+          /gatt server is disconnected|services were not found within/i.test(msg);
         const isUnexpectedResponseProperty =
           retryOnUnexpectedProperty && /Unexpected response property/i.test(msg);
 
@@ -1063,6 +1091,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     timeoutMs = 3000,
     acceptedCommands?: ReadonlySet<AsmCommand>,
     acceptedProperties?: ReadonlySet<AsmProperty>,
+    endsWithLink = false,
   ): Promise<VerisenseCommandResponse> {
     if (this._pending) throw new Error('A request is already pending');
     // Before anything changes: a refused request must leave the stream, sync or
@@ -1092,6 +1121,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         expectedProperty: property,
         acceptedCommands: accepted,
         acceptedProperties,
+        endsWithLink,
         resolve: (resp) => {
           settle();
           resolve(resp);
@@ -1131,6 +1161,23 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     timeoutMs = 3000,
   ): Promise<VerisenseCommandResponse> {
     return this._requestByCommand(ASM_COMMAND.WRITE, property, payloadBytes, timeoutMs);
+  }
+
+  /** A write whose ACK the firmware sends once the sensors are up
+   * ({@link SENSORS_START_TIMEOUT_MS}). It ends with the link if that goes first. */
+  private async _writeAndAwaitSensors(
+    property: AsmProperty,
+    payloadBytes: number[] | Uint8Array,
+  ): Promise<void> {
+    await this._requestByCommand(
+      ASM_COMMAND.WRITE,
+      property,
+      payloadBytes,
+      SENSORS_START_TIMEOUT_MS,
+      undefined,
+      undefined,
+      true,
+    );
   }
 
   async request(
@@ -1220,7 +1267,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     if (!isVerisenseBluetoothEnabled(corrected)) {
       enforceVerisenseBluetoothOffFirmwareGuard(corrected, await this._reportedFirmwareVersion());
     }
-    await this.writeProperty(ASM_PROPERTY.OPERATIONAL_CONFIGURATION, corrected);
+    await this._writeAndAwaitSensors(ASM_PROPERTY.OPERATIONAL_CONFIGURATION, corrected);
   }
 
   async writeTime(rtc7: Uint8Array | number[]): Promise<void> {
@@ -2527,11 +2574,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   }
 
   async setStreamingMode(enabled: boolean): Promise<void> {
-    await this.writeProperty(
-      ASM_PROPERTY.STREAM_MODE,
-      [enabled ? STREAM_MODE.ENABLE : STREAM_MODE.DISABLE],
-      3000,
-    );
+    await this._writeAndAwaitSensors(ASM_PROPERTY.STREAM_MODE, [
+      enabled ? STREAM_MODE.ENABLE : STREAM_MODE.DISABLE,
+    ]);
   }
 
   async disconnectRequest(): Promise<{ payload: Uint8Array }> {

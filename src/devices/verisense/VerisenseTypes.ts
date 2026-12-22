@@ -164,6 +164,8 @@ export interface PendingCommandRequest {
   expectedProperty: AsmProperty;
   acceptedCommands: ReadonlySet<AsmCommand>;
   acceptedProperties?: ReadonlySet<AsmProperty>;
+  /** Rejected as soon as the link drops, rather than left to its timeout. */
+  endsWithLink?: boolean;
   resolve: (v: VerisenseCommandResponse) => void;
   reject: (e: Error) => void;
 }
