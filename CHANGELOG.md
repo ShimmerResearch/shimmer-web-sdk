@@ -7,6 +7,14 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A reconnect no longer waits 45 s when Windows has held on to a link that dropped** (DEV-1848). This is in Chrome on Windows, for a link that had been up and working. DEV-1844 covered only one that dropped as it opened.
+  - **Why:** Windows sometimes opens such a link again by itself, within about 10 ms, and holds it. `gatt.connect()` then resolves at once and `getPrimaryService()` never settles. The SDK waited its full 45 s before letting go.
+  - **Now:** after a drop, a connection that is there in under 30 ms has 3 s to find its services, then is let go of. `connect()` rejects with "The device's services were not found within 3 s", and `connectWithRetry()` tries again. Every other connection still has 45 s, and so does the try after one that was cut short.
+  - **It is in `WebBluetoothTransport`,** so every client that uses it has it. On other platforms nothing changes.
+- **A transport no longer reports the drops of later connections** (DEV-1848). The browser reports a drop on the device, and a transport went on listening after its own link had dropped. So a client that was never disconnected emitted `disconnected` again when the next client's link dropped, and before that client did. A transport that is connected again reports its new link's drop, as before.
+
 ## [0.5.49] - 2026-12-22
 
 ### Fixed

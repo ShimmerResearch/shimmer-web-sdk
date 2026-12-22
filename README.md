@@ -835,6 +835,10 @@ client.onDisconnect = () => {
   lets go of it first: the next `connect()` to that device waits up to about
   7 s before it begins (DEV-1844). Nothing needs calling for this, and the
   30 s deadline leaves room for it.
+- **Windows sometimes holds a link that had been up as well.** The next
+  `connect()` in Chrome then rejects after 3 s, with "services were not found
+  within 3 s", and the one after it waits about 5 s before it begins
+  (DEV-1848). Any other connection has 45 s to find its services.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.

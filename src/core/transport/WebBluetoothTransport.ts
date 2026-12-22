@@ -1,5 +1,5 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
-import { beginTry, letGo, whenLetGo } from './heldLink.js';
+import { beginTry, connectGatt, letGo, linkDropped, linkGood, whenLetGo } from './heldLink.js';
 import type {
   ShimmerTransport,
   ShimmerTransportKind,
@@ -15,6 +15,14 @@ import type {
  * type a passkey, so that it cannot cut a pairing short.
  */
 const FIND_SERVICE_TIMEOUT_MS = 45000;
+
+/**
+ * The same, on a connection that looks like one Windows holds after a drop
+ * (DEV-1848). On a good link after a drop they took 0.5 to 0.63 s, 32 times. If
+ * such a link is good after all but slower than this, the next one has the full
+ * time.
+ */
+const FIND_SERVICE_IF_HELD_TIMEOUT_MS = 3000;
 
 /** One {@link WebBluetoothTransport.connect}, which a `disconnect()` ends. */
 interface Opening {
@@ -208,7 +216,9 @@ export class WebBluetoothTransport implements ShimmerTransport {
    * Chrome on Windows it is then let go of, which takes about 5 s, and the next
    * `connect()` to the same device, through any transport, waits for that: see
    * `heldLink.ts`. A service still not found after 45 s fails the connection
-   * too. {@link disconnect} ends a `connect()` that is running.
+   * too, and is let go of in the same way. After a link that was up drops, that
+   * is 3 s for a connection that Windows looks to be holding.
+   * {@link disconnect} ends a `connect()` that is running.
    */
   async connect(): Promise<void> {
     const opening = (this._opening = newOpening());
@@ -232,19 +242,26 @@ export class WebBluetoothTransport implements ShimmerTransport {
     await Promise.race([opening.whenEnded, whenLetGo(device)]);
     const isLatestTry = beginTry(device);
     this._linkGivenUp = false;
+    this._service = null;
 
     // Register the link-drop listener before connecting so an immediate drop is
     // never missed.
     device.addEventListener('gattserverdisconnected', this._onGattServerDisconnected);
 
-    const server = await device.gatt!.connect();
+    const { server, maybeHeld } = await connectGatt(device);
     if (opening.ended) {
       // Connected after disconnect(), which had no link to close.
       if (isLatestTry()) server.disconnect();
       return opening.whenEnded;
     }
     this._server = server;
-    this._service = await this._findService(device, server, opening);
+    this._service = await this._findService(
+      device,
+      server,
+      opening,
+      maybeHeld ? FIND_SERVICE_IF_HELD_TIMEOUT_MS : FIND_SERVICE_TIMEOUT_MS,
+    );
+    linkGood(device);
     this._writeChar = await this._service.getCharacteristic(this._writeCharUUID);
     this._notifyChar = await this._resolveNotifyCharacteristic();
 
@@ -277,15 +294,15 @@ export class WebBluetoothTransport implements ShimmerTransport {
     device: BluetoothDevice,
     server: BluetoothRemoteGATTServer,
     opening: Opening,
+    timeoutMs: number,
   ): Promise<BluetoothRemoteGATTService> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
-        const seconds = FIND_SERVICE_TIMEOUT_MS / 1000;
-        reject(new Error(`The device's services were not found within ${seconds} s`));
-      }, FIND_SERVICE_TIMEOUT_MS);
+        reject(new Error(`The device's services were not found within ${timeoutMs / 1000} s`));
+      }, timeoutMs);
     });
     try {
       return await Promise.race([
@@ -470,6 +487,13 @@ export class WebBluetoothTransport implements ShimmerTransport {
   };
 
   private _onGattServerDisconnected = (): void => {
+    // This link was up, and is over. The browser reports every drop of the
+    // device here, and those to come are of other connections. connect() listens
+    // again. Before the service is found, `_findService` sees to it.
+    if (this._device && this._service) {
+      linkDropped(this._device);
+      this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+    }
     for (const cb of this._disconnectCbs) {
       try {
         cb();

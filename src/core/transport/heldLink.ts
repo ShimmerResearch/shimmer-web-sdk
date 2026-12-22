@@ -1,6 +1,6 @@
 /**
  * Getting Windows to let go of a BLE connection that dropped as it opened
- * (DEV-1844).
+ * (DEV-1844), or once it was up (DEV-1848).
  *
  * A device can miss the start of a connection, which then drops within about
  * 100 ms (HCI reason 0x3E). In Chrome on Windows, Windows opens the link again
@@ -15,6 +15,11 @@
  * So every later try hangs. The cure is to connect, which makes the page
  * "connected", hold that for a moment, then disconnect, and give Windows time
  * to let go.
+ *
+ * A link that had been up can be held in the same way when it drops, but mostly
+ * is not, and letting go costs over 5 s. So the next connection says which it
+ * is: one that is there at once is Windows' own, and its services are given a
+ * short time to be found before it is let go of. See {@link connectGatt}.
  *
  * Kept by device rather than by transport, because a client makes a new
  * transport for each try, and the DFU helpers have none.
@@ -47,17 +52,24 @@ const HOLD_MS = 500;
 /** How many connections are made to let go: such a one can drop too. */
 const LET_GO_TRIES = 3;
 
+/** A connection made in less than this was up already. After a drop, a held one
+ * took 0 to 1 ms, 3 times, and one that Chrome had to open took 73 ms or more,
+ * 32 times. */
+const AT_ONCE_MS = 30;
+
 interface DeviceLink {
   /** Counts the tries that have begun to use the device. */
   tries: number;
   lettingGo: Promise<void> | null;
+  /** A link that was up dropped, and none has been made good since. */
+  dropped: boolean;
 }
 
 const links = new WeakMap<BluetoothDevice, DeviceLink>();
 
 function linkOf(device: BluetoothDevice): DeviceLink {
   let link = links.get(device);
-  if (!link) links.set(device, (link = { tries: 0, lettingGo: null }));
+  if (!link) links.set(device, (link = { tries: 0, lettingGo: null, dropped: false }));
   return link;
 }
 
@@ -87,6 +99,32 @@ export function beginTry(device: BluetoothDevice): () => boolean {
   return () => link.tries === n;
 }
 
+/** Say that a link to `device` which was up has dropped, the host not having closed it. */
+export function linkDropped(device: BluetoothDevice): void {
+  linkOf(device).dropped = true;
+}
+
+/** Say that the services of a new connection to `device` were found. */
+export function linkGood(device: BluetoothDevice): void {
+  linkOf(device).dropped = false;
+}
+
+/**
+ * Connect to `device`, and say whether the link looks like one that Windows
+ * opened by itself after the last one dropped. Such a link can be good, so it is
+ * only a reason to look for its services for less time.
+ */
+export async function connectGatt(
+  device: BluetoothDevice,
+): Promise<{ server: BluetoothRemoteGATTServer; maybeHeld: boolean }> {
+  const gatt = device.gatt!;
+  // Where the page is connected already, connect() is at once on any link.
+  const suspect = onWindows() && linkOf(device).dropped && !gatt.connected;
+  const asked = Date.now();
+  const server = await gatt.connect();
+  return { server, maybeHeld: suspect && Date.now() - asked < AT_ONCE_MS };
+}
+
 /**
  * Close a connection whose services were not found, whether it dropped or is
  * still up, and on Windows have it let go of. Not waited for by the try that
@@ -98,6 +136,8 @@ export function beginTry(device: BluetoothDevice): () => boolean {
 export function letGo(device: BluetoothDevice): void {
   const link = linkOf(device);
   const gatt = device.gatt;
+  // The next connection is not cut short again, whatever comes of this.
+  link.dropped = false;
   if (!gatt) return;
   if (!onWindows()) {
     if (gatt.connected) gatt.disconnect();
