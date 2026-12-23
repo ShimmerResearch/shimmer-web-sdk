@@ -116,6 +116,52 @@ describe('VerisenseBleDevice.connectWithRetry() after a drop as the connection o
   });
 });
 
+describe('VerisenseBleDevice.connectWithRetry() after a live link drops', () => {
+  /** A console's use of it: a client per connection, the last one let go of on its drop. */
+  async function reconnect(held: boolean) {
+    const fake = verisense({ drops: 0, connectMs: 100, findMs: 500 });
+    const first = new VerisenseBleDevice({ debug: false });
+    const connect = watch(first.connectWithRetry({ device: fake.device }));
+    await pass(700);
+    expect(connect()).toBe('done');
+    const told: string[] = [];
+    first.on('disconnected', () => told.push('first'));
+    fake.drop({ held });
+
+    const second = new VerisenseBleDevice({ debug: false });
+    second.on('disconnected', () => told.push('second'));
+    const onRetry = vi.fn();
+    const began = Date.now();
+    let took = 0;
+    void second.connectWithRetry({ device: fake.device, onRetry }).then(() => {
+      took = Date.now() - began;
+    });
+    await pass(60_000);
+    return { ...fake, told, onRetry, took };
+  }
+
+  it('that Windows holds, connects in about 10 s', async () => {
+    const { took, onRetry, held } = await reconnect(true);
+    expect(took).toBeGreaterThan(3000);
+    expect(took).toBeLessThan(10_000);
+    expect(held()).toBe(false);
+    expect(onRetry.mock.calls.map(([info]) => info.reason)).toEqual(['gatt-disconnected']);
+  });
+
+  it('that Windows does not hold, connects at once', async () => {
+    const { took, onRetry } = await reconnect(false);
+    expect(took).toBeGreaterThan(0);
+    expect(took).toBeLessThan(1000);
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it('tells the client of each link of its own drop alone', async () => {
+    const { told, drop } = await reconnect(false);
+    drop();
+    expect(told).toEqual(['first', 'second']);
+  });
+});
+
 describe('the DFU helpers after a drop as the connection opens', () => {
   /** web-bluetooth-dfu v1.2.1's own connect: it says the same of every failed lookup. */
   async function gattConnect(device: BluetoothDevice): Promise<void> {

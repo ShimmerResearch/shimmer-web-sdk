@@ -17,8 +17,10 @@ export interface FakeChromeOptions {
   dropsAgain?: number[];
   /** Windows already holds the link, from before this page looked. */
   held?: boolean;
-  /** How long `getPrimaryService` takes on a good link. */
+  /** How long `getPrimaryService` takes on a good link. Read at each lookup. */
   findMs?: number;
+  /** How long `connect()` takes to open a link. On one that Windows holds it takes no time. */
+  connectMs?: number;
   /** The device's answer to a write, sent as one notification. */
   answer?: (bytes: Uint8Array) => Uint8Array | null;
 }
@@ -34,10 +36,13 @@ export interface FakeChromeOptions {
  * to let go, and a lookup meanwhile ends in another drop. But a disconnect made
  * as soon as the link is up leaves Windows holding it, and later lookups work.
  *
+ * Windows sometimes does the same with a link that had been up for seconds:
+ * {@link drop}, which was 3 of 24 on that sensor (DEV-1848).
+ *
  * `calls` is what the page asked for, in order. Runs on vitest's fake timers.
  */
 export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
-  const { drops = 1, dropsAgain = [], findMs = 0, answer } = opts;
+  const { drops = 1, dropsAgain = [], connectMs = 0, answer } = opts;
   const calls: string[] = [];
   const target = new EventTarget();
   let connected = false;
@@ -48,9 +53,12 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
   let connects = 0;
   let goneAt = 0;
   let inRange = true;
-  let waiting: (() => void)[] = [];
+  let waiting: { go: () => void; refuse: (e: Error) => void }[] = [];
+  let refusals = 0;
 
   const lost = () => Object.assign(new Error(GATT_LOST), { name: 'NetworkError' });
+  const refused = () =>
+    Object.assign(new Error('Connection attempt failed.'), { name: 'NetworkError' });
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const down = () => {
     if (!connected) return;
@@ -89,7 +97,14 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     },
     async connect() {
       calls.push('connect');
-      if (!inRange) await new Promise<void>((r) => waiting.push(r));
+      if (refusals) {
+        refusals--;
+        throw refused();
+      }
+      if (!inRange) {
+        await new Promise<void>((go, refuse) => waiting.push({ go, refuse }));
+      }
+      if (connectMs && !held && !connected) await sleep(connectMs);
       const n = ++connects;
       connected = true;
       upAt = Date.now();
@@ -121,7 +136,7 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
         down();
         throw lost();
       }
-      if (findMs) await sleep(findMs);
+      if (opts.findMs) await sleep(opts.findMs);
       if (!connected) throw lost();
       calls.push('found');
       return {
@@ -143,6 +158,15 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     notifyChar,
     /** Windows holds the link, whatever the page has been told. */
     held: () => held,
+    /**
+     * The device ends a link that is up. With `held`, Windows opens it again and
+     * holds it; the page's lookups on it never settle, unless it `answers`.
+     */
+    drop: (after: { held?: boolean; answers?: boolean } = {}) => {
+      held = after.held ?? false;
+      deaf = held && !after.answers;
+      down();
+    },
     /** The device goes out of reach: `connect()` stays pending until it is back. */
     leave: () => {
       inRange = false;
@@ -152,7 +176,13 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       inRange = true;
       const was = waiting;
       waiting = [];
-      was.forEach((r) => r());
+      was.forEach(({ go }) => go());
+    },
+    /** Chrome gives up on the `connect()` that has waited longest, or else on the next one. */
+    refuse: () => {
+      const oldest = waiting.shift();
+      if (oldest) oldest.refuse(refused());
+      else refusals++;
     },
   };
 }

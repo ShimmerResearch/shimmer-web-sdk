@@ -835,6 +835,12 @@ client.onDisconnect = () => {
   lets go of it first: the next `connect()` to that device waits up to about
   7 s before it begins (DEV-1844). Nothing needs calling for this, and the
   30 s deadline leaves room for it.
+- **Windows sometimes holds a link that had been up as well.** The next
+  `connect()` in Chrome then rejects after 3 s, with "services were not found
+  within 3 s", and the one after it waits about 5 s before it begins
+  (DEV-1848). Any other connection has 45 s to find its services. Start a
+  reconnect of your own at least 0.2 s after the drop, as the 1 s wait below
+  does: sooner, the SDK cannot tell such a link from any other.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.
@@ -852,9 +858,13 @@ client.onDisconnect = () => {
   getting it back without a picker needs `navigator.bluetooth.getDevices()`,
   which Chrome still keeps behind a flag.
 
-`HARDWARE-VERIFY:` the loop and the resume rule are tested against fakes and
-the firmware source; reconnecting a real sensor over BLE and Classic Bluetooth
-from Chrome has not been run yet.
+The loop has been run over BLE from Chrome on Windows, in the Verisense Device
+Console: an SR61-6 made to drop its link 80 times was reconnected every time
+(DEV-1848).
+
+`HARDWARE-VERIFY:` the resume rule is tested against fakes and the firmware
+source; reconnecting a sensor over Classic Bluetooth, or one that has gone out
+of range, has not been run yet.
 
 ## Building
 
