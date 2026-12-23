@@ -273,6 +273,92 @@ describe('a BLE link that drops once it is up, in Chrome on Windows', () => {
   });
 });
 
+describe('a BLE connection that comes to nothing', () => {
+  const good: FakeChromeOptions = { drops: 0, connectMs: 100, findMs: 500 };
+
+  /** Another transport connects to the device, and its link then drops. */
+  async function laterLinkDrops({ device, drop }: ReturnType<typeof fakeChromeOnWindows>) {
+    const later = transportTo(device);
+    const drops = vi.fn();
+    later.onDisconnect(drops);
+    const connect = watch(later.connect());
+    await pass(600);
+    expect(connect()).toBe('connected');
+    drop();
+    expect(drops).toHaveBeenCalledTimes(1);
+  }
+
+  it('because it was refused, never reports the drops of later ones', async () => {
+    const fake = fakeChromeOnWindows(good);
+    const transport = transportTo(fake.device);
+    const drops = vi.fn();
+    transport.onDisconnect(drops);
+    fake.refuse();
+    const connect = watch(transport.connect());
+    await pass(0);
+    expect(connect()).toBe('Connection attempt failed.');
+    await laterLinkDrops(fake);
+    expect(drops).not.toHaveBeenCalled();
+  });
+
+  it('because it was refused, still reports the drop of a link it then opens', async () => {
+    const { device, drop, refuse } = fakeChromeOnWindows(good);
+    const transport = transportTo(device);
+    const drops = vi.fn();
+    transport.onDisconnect(drops);
+    refuse();
+    watch(transport.connect());
+    await pass(0);
+    const next = watch(transport.connect());
+    await pass(600);
+    expect(next()).toBe('connected');
+    drop();
+    expect(drops).toHaveBeenCalledTimes(1);
+  });
+
+  it('once the transport is connecting again, does not stop it reporting that link', async () => {
+    const { device, drop, refuse, leave, comeBack } = fakeChromeOnWindows(good);
+    const transport = transportTo(device);
+    const drops = vi.fn();
+    transport.onDisconnect(drops);
+    leave();
+    watch(transport.connect());
+    await pass(100);
+    await transport.disconnect();
+    const next = watch(transport.connect());
+    await pass(100);
+    // The first is refused only now.
+    refuse();
+    await pass(0);
+    comeBack();
+    await pass(600);
+    expect(next()).toBe('connected');
+    drop();
+    expect(drops).toHaveBeenCalledTimes(1);
+  });
+
+  it('because the device has no such service, reports its own drop and no later one', async () => {
+    const fake = fakeChromeOnWindows(good);
+    const gatt = fake.device.gatt!;
+    const find = gatt.getPrimaryService;
+    gatt.getPrimaryService = async () => {
+      throw Object.assign(new Error('No Services matching UUID found.'), { name: 'NotFoundError' });
+    };
+    const transport = transportTo(fake.device);
+    const drops = vi.fn();
+    transport.onDisconnect(drops);
+    const connect = watch(transport.connect());
+    await pass(100);
+    expect(connect()).toMatch(/No Services matching UUID/);
+    fake.drop();
+    expect(drops).toHaveBeenCalledTimes(1);
+
+    gatt.getPrimaryService = find;
+    await laterLinkDrops(fake);
+    expect(drops).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a BLE service that is never found', () => {
   const never: FakeChromeOptions = { drops: 0, held: true };
 

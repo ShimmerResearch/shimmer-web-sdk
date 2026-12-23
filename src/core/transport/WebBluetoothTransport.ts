@@ -248,7 +248,14 @@ export class WebBluetoothTransport implements ShimmerTransport {
     // never missed.
     device.addEventListener('gattserverdisconnected', this._onGattServerDisconnected);
 
-    const { server, maybeHeld } = await connectGatt(device);
+    const { server, maybeHeld } = await connectGatt(device).catch((e: unknown): never => {
+      // Refused, so any drop from now on is another connection's. Not where a
+      // later connect() of this transport is listening.
+      if (this._opening === opening) {
+        device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+      }
+      throw e;
+    });
     if (opening.ended) {
       // Connected after disconnect(), which had no link to close.
       if (isLatestTry()) server.disconnect();
@@ -487,11 +494,11 @@ export class WebBluetoothTransport implements ShimmerTransport {
   };
 
   private _onGattServerDisconnected = (): void => {
-    // This link was up, and is over. The browser reports every drop of the
-    // device here, and those to come are of other connections. connect() listens
-    // again. Before the service is found, `_findService` sees to it.
-    if (this._device && this._service) {
-      linkDropped(this._device);
+    // This link is over. The browser reports every drop of the device here, and
+    // those to come are of other connections. connect() listens again. While one
+    // is running and has not found the service, `_findService` sees to it.
+    if (this._device && (this._service || !this._opening)) {
+      if (this._service) linkDropped(this._device);
       this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
     }
     for (const cb of this._disconnectCbs) {

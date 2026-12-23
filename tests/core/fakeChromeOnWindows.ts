@@ -53,9 +53,12 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
   let connects = 0;
   let goneAt = 0;
   let inRange = true;
-  let waiting: (() => void)[] = [];
+  let waiting: { go: () => void; refuse: (e: Error) => void }[] = [];
+  let refusals = 0;
 
   const lost = () => Object.assign(new Error(GATT_LOST), { name: 'NetworkError' });
+  const refused = () =>
+    Object.assign(new Error('Connection attempt failed.'), { name: 'NetworkError' });
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const down = () => {
     if (!connected) return;
@@ -94,7 +97,13 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     },
     async connect() {
       calls.push('connect');
-      if (!inRange) await new Promise<void>((r) => waiting.push(r));
+      if (refusals) {
+        refusals--;
+        throw refused();
+      }
+      if (!inRange) {
+        await new Promise<void>((go, refuse) => waiting.push({ go, refuse }));
+      }
       if (connectMs && !held && !connected) await sleep(connectMs);
       const n = ++connects;
       connected = true;
@@ -167,7 +176,13 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       inRange = true;
       const was = waiting;
       waiting = [];
-      was.forEach((r) => r());
+      was.forEach(({ go }) => go());
+    },
+    /** Chrome gives up on the `connect()` that has waited longest, or else on the next one. */
+    refuse: () => {
+      const oldest = waiting.shift();
+      if (oldest) oldest.refuse(refused());
+      else refusals++;
     },
   };
 }

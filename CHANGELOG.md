@@ -16,7 +16,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Checked on an SR61-6** (Chrome 159, Windows 11) in the Verisense Device Console, with its live link dropped 80 times. Windows held 11, and those were back in 11.5 to 12.5 s, or 17.4 s once where the next connection dropped as it opened. With 0.5.49 the two that were waited out took 54 s. No good link was cut short. A Shimmer3R has not been tried.
   - **A page that connects again within about 0.2 s of the drop** can still wait 45 s, because the held link is not up yet and looks like any other. `startAutoReconnect` waits 1 s.
   - **`shimmer-host-core`** gets the same rule under DEV-1842.
-- **A transport no longer reports the drops of later connections** (DEV-1848). The browser reports a drop on the device, and a transport went on listening after its own link had dropped. So a client that was never disconnected emitted `disconnected` again when the next client's link dropped, and before that client did. A transport that is connected again reports its new link's drop, as before.
+- **A transport no longer reports the drops of later connections** (DEV-1848). The browser reports a drop on the device, and a transport went on listening after its own link had dropped. So a client that was never disconnected emitted `disconnected` again when the next client's link dropped, and before that client did. The same goes for one whose `connect()` was refused, or whose device lacked the service. A transport that is connected again reports its new link's drop, as before.
 
 ## [0.5.49] - 2026-12-22
 
