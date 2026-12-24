@@ -9,6 +9,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A connection that Windows held is made again as soon as Windows lets it go** (DEV-1878). This is in Chrome on Windows, after a link that dropped was let go of (DEV-1844, DEV-1848). The SDK waited a fixed 5 s, which was too short on a sensor paired with a passkey and too long on any other.
+  - **Why the old wait was wrong:** Windows ends the link about 3 s after the last program on the computer closes the sensor. On the computer this was measured on, that was up to 57 s after Chrome had closed a paired one. Each slow release came 3 s after another program, Intel Killer Performance Suite, closed a batch of handles. A try made in between joined the old link and was not answered, so it cost another let-go, and it could fail.
+  - **Now:** the next `connect()` asks for the services on the old link. Chrome refuses that as soon as the link ends, and the SDK then connects. It gives up after 75 s, with "The device's services were not found within 75 s: the computer still holds the last connection", and the try after that goes on waiting.
+  - **It can still take up to a minute on a paired sensor.** A page cannot make another program close the sensor.
+  - **The connection after the wait has the full 45 s,** as before, which leaves time to type a passkey.
+  - **It is in `WebBluetoothTransport` and the two DFU helpers,** so every client has it. On other platforms nothing changes.
+  - **Checked in Chrome 159 on Windows 11,** with the radio traced:
+    - an SR68-10 paired with a passkey, with its live link dropped. Windows held 7, for 3 to 35 s after they were let go of. All 7 came back at the first retry, in 6.6 to 45.2 s. Six were ready within 0.8 s of the link's end. For the seventh, Windows took 39 s more to start the next connection, and the cause of that is not known;
+    - an SR61-6 that is not paired. Windows held 3, back in 6.8 to 7.6 s, where it was 8.7 to 12.5 s before;
+    - a connection made to drop as it opened, 5 times on each. All 10 came back at the first retry, in 4.5 to 5.0 s where Windows kept the link 3 s, which was 6.5 to 6.9 s before, and in 20.2 and 30.5 s where it kept it longer.
+  - **Not checked:** a Shimmer3R with this change, and a passkey typed for the first time.
+  - **`shimmer-host-core`** gets the same rule under DEV-1888.
 - **A reconnect no longer waits 45 s when Windows has held on to a link that dropped** (DEV-1848). This is in Chrome on Windows, for a link that had been up and working. DEV-1844 covered only one that dropped as it opened.
   - **Why:** Windows sometimes opens such a link again by itself, within about 10 ms, and holds it. `gatt.connect()` then resolves at once and `getPrimaryService()` never settles. The SDK waited its full 45 s before letting go.
   - **Now:** after a drop, a connection that is there in under 30 ms has 3 s to find its services, then is let go of. `connect()` rejects with "The device's services were not found within 3 s", and `connectWithRetry()` tries again. Every other connection still has 45 s, and so does the try after one that was cut short.
@@ -18,7 +30,7 @@ This project follows [Semantic Versioning](https://semver.org/).
     - a Shimmer3R, where every held link was back in 10.3 to 10.8 s, or 16.4 s once where the next connection dropped as it opened;
     - an SR61-6 dropped 55 times while it streamed. Windows held 3, back in 8.7 to 8.9 s, and it streamed again each time;
     - the two DFU helpers, on an SR61-6. 9 connections were made to drop as they opened, and 14 joined a link to the bootloader that Windows was still closing. The helper's second try worked each time, 6.3 to 8.9 s in all, and a firmware update went through.
-  - **Not cured on a sensor paired with a passkey** (DEV-1878). Windows can keep the link for 10 to 57 s after it is let go of, where the SDK waits 5 s. Of 5 held links on a paired SR68-10, one was back in 8.6 s and three in 50 to 57 s, and one try failed. The next try after a failed one connected.
+  - **On a sensor paired with a passkey,** Windows can keep the link for 10 to 57 s after it is let go of. Of 5 held links on a paired SR68-10, one was back in 8.6 s and three in 50 to 57 s, and one try failed. The next try after a failed one connected. The entry above, DEV-1878, is the fix.
   - **A page that connects again within about 0.2 s of the drop** can still wait 45 s, because the held link is not up yet and looks like any other. `startAutoReconnect` waits 1 s.
   - **`shimmer-host-core`** gets the same rule under DEV-1842.
 - **A transport no longer reports the drops of later connections** (DEV-1848). The browser reports a drop on the device, and a transport went on listening after its own link had dropped. So a client that was never disconnected emitted `disconnected` again when the next client's link dropped, and before that client did. The same goes for one whose `connect()` was refused, or whose device lacked the service. A transport that is connected again reports its new link's drop, as before.

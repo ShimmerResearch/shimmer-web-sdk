@@ -18,7 +18,7 @@
  * reported through an `onStatus` callback; no DOM access happens here.
  */
 
-import { beginTry, letGo, whenLetGo } from '../../core/transport/heldLink.js';
+import { beginTry, letGo, untilLinkEnds, whenLetGo } from '../../core/transport/heldLink.js';
 
 /**
  * Transient connection/BLE-stack errors worth retrying. "unknown reason"
@@ -351,7 +351,7 @@ export async function updateVerisenseDfuImageWithRetry(
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
     try {
       await whenLetGo(device);
-      beginTry(device);
+      await untilLinkEnds(device, beginTry(device));
       await dfu.update(device, image.initData, image.imageData);
       return;
     } catch (error) {
@@ -375,7 +375,8 @@ export async function updateVerisenseDfuImageWithRetry(
  * first GATT operation after a connect that follows a disconnect. Before each
  * retry the GATT connection is fully torn down so the next attempt starts
  * from a clean link. In Chrome on Windows, a link that dropped before its
- * services were found is let go of first, which takes about 5 s (DEV-1844).
+ * services were found is let go of first, and the retry waits for it to end:
+ * about 3 s, or longer with a paired device (DEV-1844, DEV-1878).
  * Protocol errors (e.g. "Unsupported device") are not retried. Resolves like
  * setDfuMode: the device when it is already in bootloader mode, or null after
  * the buttonless reboot command has been sent.
@@ -391,7 +392,7 @@ export async function setVerisenseDfuModeWithRetry(
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
     try {
       await whenLetGo(device);
-      beginTry(device);
+      await untilLinkEnds(device, beginTry(device));
       const result = await promiseWithTimeout(dfu.setDfuMode(device), timeoutMs, 'Enter DFU mode');
       return result ?? null;
     } catch (error) {

@@ -4,7 +4,7 @@ import { vi } from 'vitest';
 export const GATT_LOST = 'GATT Server is disconnected. Cannot retrieve services.';
 
 /** How long Windows takes to let a link go once Chrome has: 3.1 to 3.5 s, measured. */
-const WINDOWS_RELEASE_MS = 3500;
+export const WINDOWS_RELEASE_MS = 3500;
 
 /** How soon after a link is up a disconnect leaves Windows holding it. Within
  * 6 ms of it did, about every other time; 500 ms after it never did. */
@@ -19,8 +19,18 @@ export interface FakeChromeOptions {
   held?: boolean;
   /** How long `getPrimaryService` takes on a good link. Read at each lookup. */
   findMs?: number;
-  /** How long `connect()` takes to open a link. On one that Windows holds it takes no time. */
+  /** How long `connect()` takes to open a link. On one that Windows holds it takes no time.
+   * Read at each connection. */
   connectMs?: number;
+  /**
+   * How long Windows takes to end the link once Chrome has let go of it, each time
+   * in turn, the last one repeated. Default 3500. Longer where another program has
+   * a paired device open: 5 to 57 s (DEV-1878).
+   */
+  releaseMs?: number | number[];
+  /** How long `connect()` takes on a link that is about to end. Default 0; it took
+   * 4 to 430 ms right after Chrome had let go of the link. Read at each connection. */
+  endingConnectMs?: number;
   /** The device's answer to a write, sent as one notification. */
   answer?: (bytes: Uint8Array) => Uint8Array | null;
 }
@@ -35,6 +45,8 @@ export interface FakeChromeOptions {
  * page is connected again. Once it does something, Windows takes a few seconds
  * to let go, and a lookup meanwhile ends in another drop. But a disconnect made
  * as soon as the link is up leaves Windows holding it, and later lookups work.
+ * Until the link ends, `connect()` still resolves at once, as Chrome believes the
+ * device is connected, and a lookup is answered only by the end of the link.
  *
  * Windows sometimes does the same with a link that had been up for seconds:
  * {@link drop}, which was 3 of 24 on that sensor (DEV-1848).
@@ -42,7 +54,8 @@ export interface FakeChromeOptions {
  * `calls` is what the page asked for, in order. Runs on vitest's fake timers.
  */
 export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
-  const { drops = 1, dropsAgain = [], connectMs = 0, answer } = opts;
+  const { drops = 1, dropsAgain = [], answer } = opts;
+  const releases = [opts.releaseMs ?? WINDOWS_RELEASE_MS].flat();
   const calls: string[] = [];
   const target = new EventTarget();
   let connected = false;
@@ -52,6 +65,7 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
   let upAt = 0;
   let connects = 0;
   let goneAt = 0;
+  let knownOn = 0;
   let inRange = true;
   let waiting: { go: () => void; refuse: (e: Error) => void }[] = [];
   let refusals = 0;
@@ -91,6 +105,27 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     writeValueWithoutResponse: write,
   });
 
+  /** Settles as a lookup does: it fails when the page's connection ends. */
+  const look = async (): Promise<void> => {
+    if (connects <= drops) await sleep(10);
+    if (!connected) throw lost();
+    if (deaf) return new Promise<never>(() => {});
+    const n = connects;
+    const left = goneAt - Date.now();
+    if (left > 0) {
+      const ended = new Promise<void>((r) =>
+        target.addEventListener('gattserverdisconnected', () => r(), { once: true }),
+      );
+      await Promise.race([sleep(left), ended]);
+      if (n === connects) down();
+      throw lost();
+    }
+    // Chrome looks once for each connection, and then knows.
+    if (opts.findMs && n !== knownOn) await sleep(opts.findMs);
+    if (!connected) throw lost();
+    knownOn = n;
+  };
+
   const gatt = {
     get connected() {
       return connected;
@@ -104,7 +139,10 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       if (!inRange) {
         await new Promise<void>((go, refuse) => waiting.push({ go, refuse }));
       }
-      if (connectMs && !held && !connected) await sleep(connectMs);
+      if (connected) return gatt;
+      const ending = Date.now() < goneAt;
+      const takes = ending ? opts.endingConnectMs : held ? 0 : opts.connectMs;
+      if (takes) await sleep(takes);
       const n = ++connects;
       connected = true;
       upAt = Date.now();
@@ -121,23 +159,18 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       if (!connected) return;
       deaf = false;
       if (held && Date.now() - upAt >= TOO_SOON_MS) {
-        goneAt = Date.now() + WINDOWS_RELEASE_MS;
+        goneAt = Date.now() + (releases.length > 1 ? releases.shift()! : releases[0]);
         held = false;
       }
       down();
     },
+    async getPrimaryServices() {
+      calls.push('watch');
+      await look();
+      return [];
+    },
     async getPrimaryService() {
-      if (connects <= drops) await sleep(10);
-      if (!connected) throw lost();
-      if (deaf) return new Promise<never>(() => {});
-      const left = goneAt - Date.now();
-      if (left > 0) {
-        await sleep(left);
-        down();
-        throw lost();
-      }
-      if (opts.findMs) await sleep(opts.findMs);
-      if (!connected) throw lost();
+      await look();
       calls.push('found');
       return {
         getCharacteristic: async (uuid: string) => (uuid === 'write' ? writeChar : notifyChar),
