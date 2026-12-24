@@ -24,7 +24,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Now:** the next `connect()` asks for the services on the old link. Chrome refuses that as soon as the link ends, and the SDK then connects. It gives up on that link after 75 s, with "The device's services were not found within 75 s: the computer still holds the last connection", and the try after that goes on waiting.
   - **It can still take up to a minute on a paired sensor.** A page cannot make another program close the sensor.
   - **The connection after the wait has the full 45 s,** as before, which leaves time to type a passkey.
-  - **Only finding the device's services ends the wait.** A new connection that is lost before that is waited out too, if Windows holds it. After three of those in one try, `connect()` rejects with Chrome's "GATT Server is disconnected", and the last one is let go of.
+  - **Only finding the device's services ends the wait.** A new connection that is lost before that is waited out too, if Windows holds it. After three of those in one try, `connect()` rejects with Chrome's "GATT Server is disconnected", and the last one is let go of. The end of the old link can count as one of the three.
   - **A page can end the wait with its own `gatt.disconnect()`,** as the README's `startAutoReconnect` example does. `connect()` then rejects with "The device was disconnected while it was connecting", and the next try goes on waiting.
   - **It is in `WebBluetoothTransport` and the two DFU helpers,** so every client has it. On other platforms nothing changes.
   - **Checked in Chrome 159 on Windows 11,** with the radio traced:
