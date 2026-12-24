@@ -36,6 +36,8 @@ const FIND_SERVICE_IF_HELD_TIMEOUT_MS = 3000;
 /** One {@link WebBluetoothTransport.connect}, which a `disconnect()` ends. */
 interface Opening {
   ended: boolean;
+  /** Whether a later try, through another transport, has begun to use the device. */
+  overtaken(): boolean;
   end(): void;
   /** Rejects when the connection is ended; never resolves. */
   readonly whenEnded: Promise<never>;
@@ -48,6 +50,7 @@ function newOpening(): Opening {
   whenEnded.catch(() => {});
   return {
     ended: false,
+    overtaken: () => false,
     whenEnded,
     end() {
       this.ended = true;
@@ -253,14 +256,15 @@ export class WebBluetoothTransport implements ShimmerTransport {
     const device = this._device;
     await Promise.race([opening.whenEnded, whenLetGo(device)]);
     const isLatestTry = beginTry(device);
+    opening.overtaken = () => !isLatestTry();
     this._linkGivenUp = false;
     this._service = null;
     try {
       await this._openLink(device, opening, isLatestTry);
     } catch (e) {
-      // A later try has the device, through another transport: the link is that one's,
-      // and a disconnect() to clean up after this try must leave it alone.
-      if (!isLatestTry() && this._opening === opening) this._linkGivenUp = true;
+      // The link is the later try's, and a disconnect() to clean up after this one
+      // must leave it alone.
+      if (opening.overtaken() && this._opening === opening) this._linkGivenUp = true;
       throw e;
     }
   }
@@ -353,7 +357,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
         // This connection is over, and the letting go makes one of its own.
         device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
         this._linkGivenUp = true;
-        letGo(device);
+        if (!opening.overtaken()) letGo(device);
       }
       throw e;
     } finally {
@@ -413,7 +417,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
   }
 
   async disconnect(): Promise<void> {
-    this._opening?.end();
+    const opening = this._opening;
+    opening?.end();
     try {
       if (this._notifyChar) {
         try {
@@ -437,7 +442,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      if (!this._linkGivenUp && this._device) closeLink(this._device);
+      // Nor is a link this transport's to close where a later try began before it was up.
+      if (!this._linkGivenUp && !opening?.overtaken() && this._device) closeLink(this._device);
     } finally {
       this._server = null;
       this._service = null;
