@@ -108,25 +108,32 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     writeValueWithoutResponse: write,
   });
 
-  /** Settles as a lookup does: it fails when the page's connection ends. */
-  const look = async (): Promise<void> => {
-    if (connects <= drops) await sleep(10);
-    if (!connected) throw lost();
-    if (deaf) return new Promise<never>(() => {});
+  const lookups = new Set<(e: Error) => void>();
+  /** The link itself ends, and with it the page's connection and every lookup pending. */
+  const linkEnds = () => {
+    down();
+    for (const refuse of lookups) refuse(lost());
+    lookups.clear();
+  };
+  /**
+   * Settles as a lookup does: found on a good link, and refused as the link ends. Until
+   * then it stays pending, on a link that is ending or held, and after the page has
+   * closed its own side.
+   */
+  const look = (): Promise<void> => {
+    if (!connected) return Promise.reject(lost());
     const n = connects;
-    const left = goneAt - Date.now();
-    if (left > 0) {
-      const ended = new Promise<void>((r) =>
-        target.addEventListener('gattserverdisconnected', () => r(), { once: true }),
-      );
-      await Promise.race([sleep(left), ended]);
-      if (n === connects) down();
-      throw lost();
-    }
-    // Chrome looks once for each connection, and then knows.
-    if (opts.findMs && n !== knownOn) await sleep(opts.findMs);
-    if (!connected) throw lost();
-    knownOn = n;
+    return new Promise<void>((found, refuse) => {
+      lookups.add(refuse);
+      if (deaf || Date.now() < goneAt || n <= drops || dropsAgain.includes(n)) return;
+      // Chrome looks once for each connection, and then knows.
+      const looked = opts.findMs && n !== knownOn ? sleep(opts.findMs) : Promise.resolve();
+      void looked.then(() => {
+        if (!connected || n !== connects || !lookups.delete(refuse)) return;
+        knownOn = n;
+        found();
+      });
+    });
   };
 
   const gatt = {
@@ -146,13 +153,14 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       const ending = Date.now() < goneAt;
       const takes = ending ? opts.endingConnectMs : held ? opts.heldConnectMs : opts.connectMs;
       if (takes) await sleep(takes);
+      if (connected) return gatt; // another connect() was waiting too
       const n = ++connects;
       connected = true;
       upAt = Date.now();
       if (n <= drops || dropsAgain.includes(n)) {
         setTimeout(() => {
           held = deaf = inRange;
-          down();
+          linkEnds();
         }, 5);
       }
       return gatt;
@@ -165,10 +173,13 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       // is ending already ends no later for being closed again.
       const good = !held && goneAt <= Date.now() && isWindows();
       if (good || (held && Date.now() - upAt >= TOO_SOON_MS)) {
-        goneAt = Date.now() + (releases.length > 1 ? releases.shift()! : releases[0]);
+        const at = Date.now() + (releases.length > 1 ? releases.shift()! : releases[0]);
+        goneAt = at;
         held = false;
+        setTimeout(() => goneAt === at && linkEnds(), at - Date.now());
       }
       down();
+      if (!isWindows()) linkEnds();
     },
     async getPrimaryServices() {
       calls.push('watch');
@@ -205,13 +216,14 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       held = after.held ?? false;
       deaf = held && !after.answers;
       goneAt = 0;
-      down();
+      linkEnds();
     },
     /** The device goes out of reach: `connect()` stays pending until it is back. */
     leave: () => {
       inRange = false;
       held = deaf = false;
       goneAt = 0;
+      linkEnds();
     },
     comeBack: () => {
       inRange = true;

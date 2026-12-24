@@ -5,7 +5,8 @@
  * A device can miss the start of a connection, which then drops within about
  * 100 ms (HCI reason 0x3E). In Chrome on Windows, Windows opens the link again
  * by itself a few milliseconds later, and holds it for about half a minute, or
- * longer while the page waits on it.
+ * longer while the page waits on it. One was still held after 130 s that the page
+ * had not asked for.
  * The page has been told that the device is disconnected, so from then on:
  *
  * - `gatt.connect()` resolves at once, on the link Windows holds;
@@ -52,8 +53,9 @@
  * 21 of 21 links let go of were followed by a good one, 20 of them within 1.5 s of
  * the end. For the other, Windows did not ask the radio for a connection for 39 s.
  *
- * HARDWARE-VERIFY: not exercised with a device carried out of range. Not seen,
- * and not looked for, on another platform.
+ * HARDWARE-VERIFY: the wait for the link's end has not run on a Shimmer3R, nor with
+ * a passkey typed for the first time. Nothing here has been exercised with a device
+ * carried out of range. Not seen, and not looked for, on another platform.
  *
  * Package-internal: not exported from the package.
  */
@@ -68,12 +70,15 @@ const LINK_ENDED_PAUSE_MS = 50;
 
 /** How long a link that the page closed may stay up before it is let go of. One that
  * Windows holds needs that. One that is ending does so 3.0 to 3.4 s after it was
- * closed, or later if another program has the device open, and is none the worse. */
+ * closed, or later if another program has the device open, and is none the worse.
+ * Only once in a try, until a new link is lost: a new one is seldom there at once (1 of
+ * 590 on the bench), and then has {@link NEW_LINK_MS} the next time. */
 const STILL_UP_MS = 4000;
 
 /** The same for a connection that was not there at once. It can be a new link, on
- * which someone is typing a passkey: they have as long as on any other. One on a held
- * link took 196 ms once, and waits this long too. */
+ * which someone is typing a passkey: they have as long as on any other, past
+ * {@link LINK_END_LIMIT_MS} if need be. One on a held link took 196 ms once, and waits
+ * this long too. */
 const NEW_LINK_MS = 45000;
 
 /** How long the connection made to let go may take, its hold included. Where
@@ -95,23 +100,45 @@ const LET_GO_TRIES = 3;
  * `startAutoReconnect` waits longer than that. */
 const AT_ONCE_MS = 30;
 
+/** A new link that is lost within this dropped as it opened. Those took about 100 ms. */
+const DROPS_AS_IT_OPENS_MS = 250;
+
+/** How many new links a try may lose, soon or late, before it fails. */
+const LOST_LIMIT = 3;
+
 interface DeviceLink {
   /** Counts the tries that have begun to use the device. */
   tries: number;
   lettingGo: Promise<void> | null;
   /** A link that was up dropped, and none has been made good since. */
   dropped: boolean;
-  /** Chrome has let go of a link, or closed a good one, and is not known to have
-   * opened one since. */
+  /** The page's connection looks like one that Windows held after such a drop. */
+  maybeHeld: boolean;
+  /** Chrome has let go of a link, or closed or lost another, and is not known to have
+   * opened a good one since. */
   ending: 'let go' | 'closed' | null;
+  /** When it was last let go of. */
+  letGoAt: number;
+  /** The page's connection was not there at once: Chrome may have opened a new link. */
+  opened: boolean;
 }
 
 const links = new WeakMap<BluetoothDevice, DeviceLink>();
 
 function linkOf(device: BluetoothDevice): DeviceLink {
   let link = links.get(device);
-  if (!link)
-    links.set(device, (link = { tries: 0, lettingGo: null, dropped: false, ending: null }));
+  if (!link) {
+    link = {
+      tries: 0,
+      lettingGo: null,
+      dropped: false,
+      maybeHeld: false,
+      ending: null,
+      letGoAt: 0,
+      opened: false,
+    };
+    links.set(device, link);
+  }
   return link;
 }
 
@@ -153,6 +180,7 @@ export function linkDropped(device: BluetoothDevice): void {
 export function linkGood(device: BluetoothDevice): void {
   const link = linkOf(device);
   link.dropped = false;
+  link.maybeHeld = false;
   link.ending = null;
 }
 
@@ -161,17 +189,21 @@ export function linkGood(device: BluetoothDevice): void {
  * up for about 3 s, or longer, as one that was let go of does, so the next
  * connection waits for its end: see {@link untilLinkEnds}.
  */
-export function closeLink(device: BluetoothDevice, ending: DeviceLink['ending'] = 'closed'): void {
+export function closeLink(device: BluetoothDevice, ending: 'let go' | 'closed' = 'closed'): void {
   const gatt = device.gatt;
   if (!gatt?.connected) return;
-  if (onWindows()) linkOf(device).ending = ending;
+  if (onWindows()) {
+    const link = linkOf(device);
+    link.ending = ending;
+    if (ending === 'let go') link.letGoAt = Date.now();
+  }
   gatt.disconnect();
 }
 
 /**
  * Where a link to `device` was let go of or closed, wait for Windows to end it.
  * For a try that has begun, before it connects. Resolves at once if there was
- * none, and otherwise with the page connected, on a link that can be used.
+ * none, and otherwise with the page connected, on a link whose services were found.
  *
  * Until the link ends, a `gatt.connect()` is there at once and good for one
  * thing: a lookup on it fails when the link ends. It keeps nothing open, because
@@ -179,6 +211,16 @@ export function closeLink(device: BluetoothDevice, ending: DeviceLink['ending'] 
  *
  * A link that Windows holds does not end by itself, and looks the same. So one that
  * the page closed, and that is still up after {@link STILL_UP_MS}, is let go of.
+ *
+ * Only the services show that a link is good. A lookup fails when the last link ends,
+ * and when a new one is lost, which a try puts up with {@link LOST_LIMIT} times. Nor does the time a connection takes tell a new
+ * link from the last one, which took 4 to 430 ms just after the page had closed its side.
+ *
+ * A page can also give up on the try by calling `gatt.disconnect()` itself, as the
+ * `abandon` of `startAutoReconnect` can. The try then fails, and leaves the wait to the
+ * next one: to go on would open a link that nobody wants. The lookup tells it from a
+ * drop. It failed within 7 ms of a drop, 57 times of 57. After the page's own
+ * disconnect it was still pending 0.7 s later, 88 times of 88, until the link ended.
  *
  * @param isLatestTry what {@link beginTry} returned
  * @param cancelled rejects if the try is given up on
@@ -191,14 +233,18 @@ export async function untilLinkEnds(
   const link = linkOf(device);
   const gatt = device.gatt;
   if (!link.ending || !gatt) return;
+  const orCancelled = <T>(...work: Promise<T>[]): Promise<T> =>
+    Promise.race(cancelled ? [cancelled, ...work] : work);
   // From when the page is connected: a device out of reach can take any time to get there.
   let until = 0;
-  // Whether the page has only just closed its side, so that how long the next
-  // connection takes says nothing: one on the last link then took 4 to 430 ms, and
-  // over AT_ONCE_MS in 5 of 10.
-  let justClosed = true;
   let refused = false;
+  let cutShort = false;
+  let droppedAsItOpened = false;
+  let lost = 0;
+  // Let go of or closed now, the last link ends by itself. A newer one may be held.
+  const endingIfClosed = () => (link.ending === 'let go' && !link.opened ? 'let go' : 'closed');
   for (;;) {
+    const had = gatt.connected;
     const asked = Date.now();
     try {
       await gatt.connect();
@@ -208,71 +254,110 @@ export async function untilLinkEnds(
       // open it again, 3 times of 3. So once is no reason to fail.
       if (refused || !isLatestTry()) throw e;
       refused = true;
-      justClosed = false;
-      await sleep(LINK_ENDED_PAUSE_MS);
+      await orCancelled(sleep(LINK_ENDED_PAUSE_MS));
       continue;
     }
-    const opened = Date.now() - asked >= AT_ONCE_MS;
-    // The last link has ended, and Chrome had to open this one.
-    if (opened && !justClosed) break;
-    until ||= Date.now() + LINK_END_LIMIT_MS;
-    let wait = until - Date.now();
-    if (link.ending === 'closed') wait = Math.min(wait, opened ? NEW_LINK_MS : STILL_UP_MS);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), wait);
+    const now = Date.now();
+    until ||= now + LINK_END_LIMIT_MS;
+    // Where the page was connected already, an earlier try made this connection.
+    if (!had) link.opened = now - asked >= AT_ONCE_MS;
+    // One let go of so long ago has ended, and Windows can have opened another since.
+    if (now - link.letGoAt > LINK_END_LIMIT_MS) link.ending = 'closed';
+    let wait = NEW_LINK_MS;
+    if (link.ending === 'let go') {
+      wait = link.opened ? Math.max(until - now, NEW_LINK_MS) : until - now;
+    } else if (droppedAsItOpened) {
+      wait = STILL_UP_MS; // held, however long it took: one took 161 ms
+    } else if (!link.opened && !cutShort) {
+      wait = STILL_UP_MS;
+      cutShort = true;
+    }
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const after = <T>(ms: number, what: T) =>
+      new Promise<T>((resolve) => timers.push(setTimeout(() => resolve(what), ms)));
+    let onDisconnected = () => {};
+    const closedByPage = new Promise<'closed by the page'>((resolve) => {
+      onDisconnected = () =>
+        void after(LINK_ENDED_PAUSE_MS, 'closed by the page' as const).then((what) => {
+          if (!gatt.connected || !isLatestTry()) resolve(what);
+        });
     });
-    const settled = () => true;
-    const looked = gatt.getPrimaryServices().then(settled, settled);
-    let answered: boolean;
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    let failure: unknown;
+    let outcome: 'answered' | 'not answered' | 'closed by the page';
     try {
-      answered = await Promise.race([looked, timeout, ...(cancelled ? [cancelled] : [])]);
+      const looked = gatt.getPrimaryServices().then(
+        () => 'answered' as const,
+        (e: unknown) => {
+          failure = e;
+          return 'answered' as const;
+        },
+      );
+      outcome = await orCancelled<typeof outcome>(
+        looked,
+        after(wait, 'not answered' as const),
+        closedByPage,
+      );
     } catch (e) {
-      if (isLatestTry()) closeLink(device, link.ending);
+      if (isLatestTry()) closeLink(device, endingIfClosed());
       throw e;
     } finally {
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
+      device.removeEventListener('gattserverdisconnected', onDisconnected);
     }
-    if (!isLatestTry()) throw new Error('A later connection to the device has taken over');
-    if (!answered) {
+    if (!isLatestTry()) throw new Error('A later connect() to the device has taken over');
+    if (outcome === 'closed by the page') {
+      link.ending = endingIfClosed();
+      throw new Error('The device was disconnected while it was connecting');
+    }
+    if (outcome === 'answered' && gatt.connected) break;
+    droppedAsItOpened = false;
+    if (outcome === 'not answered') {
       closeLink(device, 'let go');
-      if (Date.now() >= until) {
-        throw new Error(
-          `The device's services were not found within ${LINK_END_LIMIT_MS / 1000} s: ` +
-            'the computer still holds the last connection',
-        );
+    } else {
+      // The last link has ended, or a new one is lost. The next one there at once can be
+      // one that Windows opened by itself and holds.
+      droppedAsItOpened = link.opened && Date.now() - now < DROPS_AS_IT_OPENS_MS;
+      // One that was let go of can take a while to join, and is no new one.
+      if (droppedAsItOpened || (link.opened && link.ending === 'closed')) {
+        cutShort = false;
+        lost++;
       }
-      justClosed = true;
-      await sleep(LINK_ENDED_PAUSE_MS);
-      continue;
+      link.ending = 'closed';
+      if (lost === LOST_LIMIT) {
+        letGo(device);
+        throw failure;
+      }
     }
-    // The services were found, so the link is good after all.
-    if (gatt.connected) break;
-    justClosed = false;
-    await sleep(LINK_ENDED_PAUSE_MS);
-    if (opened) {
-      // Or this was a new link, and it dropped as it opened. Windows can hold that.
-      link.dropped = true;
-      break;
+    if (Date.now() >= until) {
+      if (outcome !== 'not answered') letGo(device);
+      throw new Error(
+        `The device's services were not found within ${LINK_END_LIMIT_MS / 1000} s: ` +
+          'the computer still holds the last connection',
+      );
     }
+    await orCancelled(sleep(LINK_ENDED_PAUSE_MS));
   }
-  link.ending = null;
+  linkGood(device);
 }
 
 /**
  * Connect to `device`, and say whether the link looks like one that Windows
  * opened by itself after the last one dropped. Such a link can be good, so it is
- * only a reason to look for its services for less time.
+ * only a reason to look for its services for less time. Where the page is connected
+ * already, by an earlier try, that one's connection is the one meant.
  */
 export async function connectGatt(
   device: BluetoothDevice,
 ): Promise<{ server: BluetoothRemoteGATTServer; maybeHeld: boolean }> {
   const gatt = device.gatt!;
-  // Where the page is connected already, connect() is at once on any link.
-  const suspect = onWindows() && linkOf(device).dropped && !gatt.connected;
+  const link = linkOf(device);
+  const had = gatt.connected;
+  const suspect = onWindows() && link.dropped;
   const asked = Date.now();
   const server = await gatt.connect();
-  return { server, maybeHeld: suspect && Date.now() - asked < AT_ONCE_MS };
+  if (!had) link.maybeHeld = suspect && Date.now() - asked < AT_ONCE_MS;
+  return { server, maybeHeld: link.maybeHeld };
 }
 
 /**
@@ -289,11 +374,13 @@ export function letGo(device: BluetoothDevice): void {
   const gatt = device.gatt;
   // The next connection is not cut short again, whatever comes of this.
   link.dropped = false;
+  link.maybeHeld = false;
   if (!gatt) return;
   if (!onWindows()) {
     closeLink(device);
     return;
   }
+  link.opened = false;
   link.lettingGo ??= (async () => {
     const { tries } = link;
     // One that connects late is closed too, unless a later try has come to use it.

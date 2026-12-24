@@ -33,7 +33,9 @@ const fakeDevice = () => {
     }),
     getPrimaryServices: vi.fn(async () => []),
   };
-  return { gatt } as unknown as BluetoothDevice & { gatt: typeof gatt };
+  return Object.assign(new EventTarget(), { gatt }) as unknown as BluetoothDevice & {
+    gatt: typeof gatt;
+  };
 };
 
 describe('classifyVerisenseDfuError', () => {

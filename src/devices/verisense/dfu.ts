@@ -355,12 +355,14 @@ export async function updateVerisenseDfuImageWithRetry(
   const totalAttempts = normalizeAttempts(options.attempts);
   const retryDelayMs = options.retryDelayMs ?? VERISENSE_DFU_RETRY_DELAY_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
+    await whenLetGo(device);
+    const isLatestTry = beginTry(device);
     try {
-      await whenLetGo(device);
-      await untilLinkEnds(device, beginTry(device));
+      await untilLinkEnds(device, isLatestTry);
       await dfu.update(device, image.initData, image.imageData);
       return;
     } catch (error) {
+      if (!isLatestTry()) throw error; // the link is a later connect()'s
       const dropped = droppedAsItOpened(device, error);
       if (dropped) letGo(device);
       const transient = dropped || VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));
@@ -396,12 +398,14 @@ export async function setVerisenseDfuModeWithRetry(
   const retryDelayMs = options.retryDelayMs ?? VERISENSE_DFU_RETRY_DELAY_MS;
   const timeoutMs = options.setDfuModeTimeoutMs ?? VERISENSE_DFU_SET_MODE_TIMEOUT_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
+    await whenLetGo(device);
+    const isLatestTry = beginTry(device);
     try {
-      await whenLetGo(device);
-      await untilLinkEnds(device, beginTry(device));
+      await untilLinkEnds(device, isLatestTry);
       const result = await promiseWithTimeout(dfu.setDfuMode(device), timeoutMs, 'Enter DFU mode');
       return result ?? null;
     } catch (error) {
+      if (!isLatestTry()) throw error; // the link is a later connect()'s
       const dropped = droppedAsItOpened(device, error);
       if (dropped) letGo(device);
       const transient = dropped || VERISENSE_DFU_TRANSIENT_ERROR_REGEX.test(String(error));

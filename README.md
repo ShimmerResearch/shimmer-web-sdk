@@ -845,14 +845,19 @@ client.onDisconnect = () => {
   computer closes the sensor. A program that opens every paired device can keep
   it for longer: up to 58 s on the PC this was measured on, though never an
   unpaired sensor. A page cannot hurry that. The SDK connects as soon as the
-  link ends, and gives up after 75 s (DEV-1878). A try that reaches the 30 s
-  deadline first loses nothing, because the next one goes on waiting. If your
-  sensors are often slow to come back, look for such a program on the PC.
+  link ends, and gives up on it after 75 s (DEV-1878). If it then loses three new
+  links, `connect()` fails. A try that reaches the 30 s deadline first ends
+  there, and the next one goes on waiting. If your sensors are often slow to come
+  back, look for such a program on the PC.
 - **A `connect()` soon after your own `disconnect()` waits in the same way.**
   Windows can keep the link you closed for as long, or open it again after the
   sensor has ended it. A connection made meanwhile would fail when that link
   ends. One that is still up after 4 s is let go of as well, because Windows may
   be holding it.
+- **A new try may start while an earlier one is still waiting for that.** The new
+  one gets the link. The earlier `connect()` rejects with "A later connect() to
+  the device has taken over", and a `disconnect()` to clean up after it leaves
+  the new one's link alone.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.
