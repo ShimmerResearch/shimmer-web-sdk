@@ -34,14 +34,24 @@
  * connection dropped as it opened. The others took 3.4 to 4.4 s, or 9.5 s where
  * that happened. No good link was cut short.
  *
- * HARDWARE-VERIFY: not exercised on hardware through the DFU helpers, or with a
- * Shimmer3R. Not seen, and not looked for, on another platform.
+ * Checked again on 2026-12-23 with a Shimmer3R, with drops while streaming, and
+ * through the DFU helpers, both to the application and to the bootloader. Every
+ * device was back within 17 s.
+ *
+ * Not so with a device paired with a passkey (DEV-1878). Windows ended an
+ * unpaired SR61-6's link 3.1 s after Chrome let go. It kept a paired SR68-10's
+ * for 3 s, about 11 s or over 40 s, so {@link LET_GO_MS} was often too short. The
+ * next connection then joined the same link, and could wait 45 s on it.
+ *
+ * HARDWARE-VERIFY: not exercised with a device carried out of range. Not seen,
+ * and not looked for, on another platform.
  *
  * Package-internal: not exported from the package.
  */
 
-/** How long Windows is given to let the link go once Chrome has: it took 3.0 to
- * 3.5 s, each time it was timed. */
+/** How long Windows is given to let the link go once Chrome has. With a device
+ * that isn't paired it took 3.0 to 3.5 s, each time it was timed. With a paired
+ * one it can take far longer (DEV-1878). */
 const LET_GO_MS = 5000;
 
 /** How long the connection made to let go may take, its hold included. Where

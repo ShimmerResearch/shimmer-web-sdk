@@ -840,7 +840,10 @@ client.onDisconnect = () => {
   within 3 s", and the one after it waits about 5 s before it begins
   (DEV-1848). Any other connection has 45 s to find its services. Start a
   reconnect of your own at least 0.2 s after the drop, as the 1 s wait below
-  does: sooner, the SDK cannot tell such a link from any other.
+  does: sooner, the SDK cannot tell such a link from any other. On a sensor
+  paired with a passkey, Windows can keep the link longer than the SDK waits,
+  and the reconnect then takes up to about a minute, over more than one try
+  (DEV-1878).
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.
