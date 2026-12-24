@@ -78,7 +78,7 @@ import { SensorMLX90632 } from './sensors/SensorMLX90632.js';
 import { isVerisenseSecondGenerationHardware } from './hardwareModels.js';
 import { VERISENSE_DEFAULT_CALIBRATION_WARNING } from './calibrationDefaults.js';
 import { toArrayBuffer } from '../../core/arrayBuffer.js';
-import { closeLink } from '../../core/transport/heldLink.js';
+import { closeLink, triesOn, wasRefusedSoon } from '../../core/transport/heldLink.js';
 import { WebBluetoothTransport } from '../../core/transport/WebBluetoothTransport.js';
 import { WebSerialTransport } from '../../core/transport/WebSerialTransport.js';
 import type { ShimmerTransport, Unsubscribe } from '../../core/transport/types.js';
@@ -248,10 +248,16 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   // capture refusing every request on the next connection (DEV-1513).
   // `linkGone`: nothing can be sent, so a report sends the device no stop.
   private _endCapture: ((err: Error, linkGone: boolean) => void) | null = null;
-  private _bootstrapRequestTimeoutOverrideMs: number | null = null;
+  // An object, so that a call of connectWithRetry() clears only its own.
+  private _bootstrapRequestTimeoutOverride: { ms: number } | null = null;
+  // While connectWithRetry() closes the link of a try that failed, for up to 1 s.
+  private _linkClosing: Promise<void> | null = null;
   // Set by disconnect() so an in-flight connectWithRetry() loop stops instead
   // of treating the resulting GATT teardown as a transient link drop.
   private _connectCancelRequested = false;
+  // Counts the connections begun, of any kind. A later one ends an earlier
+  // connectWithRetry(), which must leave the client's link alone from then on.
+  private _connectionsBegun = 0;
   private _isSecondGenerationHw = false;
 
   // Live stream statistics (throughput / packet-loss). Reset on stream start.
@@ -407,7 +413,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     const replaced = new Error('The link was replaced by a new connection');
     this._endCapture?.(replaced, true);
     if (this._sync) this._abortSync(replaced);
+    this._rejectPending(replaced);
     this._mode = 'idle';
+    this._connectionsBegun++;
     this._transport = transport;
     /* Arm the base class's `onDisconnect` for this connection as well as this
        client's own `disconnected` event. Both exist for a reason: the event is
@@ -515,6 +523,11 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     // must not cancel this fresh connect attempt.
     this._connectCancelRequested = false;
 
+    if (this._linkClosing) {
+      await this._linkClosing;
+      if (this._connectCancelRequested) throw new Error(CONNECT_CANCELLED_MESSAGE);
+    }
+
     // Tear down any leftover wiring before building a fresh transport.
     this._unwireTransport();
 
@@ -526,6 +539,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       await transport.connect();
     } finally {
       this._transportOpening = false;
+    }
+    if (this._transport !== transport) {
+      // Another connection has begun, or a disconnect(). The transport closes the
+      // link only if no other has come to use it.
+      await transport.disconnect().catch(() => {});
+      throw new Error(CONNECT_CANCELLED_MESSAGE);
     }
     this._mirrorTransportHandles();
 
@@ -546,11 +565,8 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     this._suppressDisconnectedEvent = true;
 
     this._unwireTransport();
-    try {
-      await this._transport?.disconnect();
-    } catch {
-      /* ignore */
-    }
+    const transport = this._transport;
+    // Before any wait, in which a new connection can begin.
     this._transport = null;
 
     this.tx = null;
@@ -561,6 +577,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     this._mode = 'idle';
     this._transportKind = null;
 
+    if (transport) {
+      const closing = transport.disconnect().catch(() => {});
+      const limit = new Promise<void>((resolve) => setTimeout(resolve, 1000));
+      const linkClosing = Promise.race([closing, limit]);
+      this._linkClosing = linkClosing;
+      await closing;
+      if (this._linkClosing === linkClosing) this._linkClosing = null;
+    }
     await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, retrySettleMs)));
     this._suppressDisconnectedEvent = false;
   }
@@ -568,17 +592,19 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   private async _retryBootstrapInPlaceWithBudget(
     totalBudgetMs: number,
     perAttemptTimeoutMs: number,
+    override: { ms: number },
+    stopped: () => boolean,
   ): Promise<boolean> {
     const budgetMs = Math.max(1000, Math.trunc(totalBudgetMs));
     const attemptTimeoutBaseMs = Math.max(1000, Math.trunc(perAttemptTimeoutMs));
     const deadline = Date.now() + budgetMs;
 
     while (Date.now() < deadline) {
-      if (this._connectCancelRequested) {
+      if (stopped()) {
         throw new Error(CONNECT_CANCELLED_MESSAGE);
       }
       const remainingMs = Math.max(1000, deadline - Date.now());
-      this._bootstrapRequestTimeoutOverrideMs = Math.min(attemptTimeoutBaseMs, remainingMs);
+      override.ms = Math.min(attemptTimeoutBaseMs, remainingMs);
 
       try {
         this._pending = null;
@@ -623,20 +649,35 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
     let lastError: unknown = null;
     this._connectCancelRequested = false;
+    let begunBefore = this._connectionsBegun;
+    const replaced = () => this._connectionsBegun > begunBefore + 1;
+    const stopped = () => this._connectCancelRequested || replaced();
 
     for (let attempt = 0; attempt <= clampedMaxRetries; attempt += 1) {
-      if (this._connectCancelRequested) {
+      if (stopped()) {
         throw new Error(CONNECT_CANCELLED_MESSAGE);
       }
+      begunBefore = this._connectionsBegun;
 
       const attemptTimeoutMs = clampedDefaultTimeoutMs;
 
-      this._bootstrapRequestTimeoutOverrideMs = attemptTimeoutMs;
+      const override = { ms: attemptTimeoutMs };
+      this._bootstrapRequestTimeoutOverride = override;
 
       try {
         return await this.connect(connectOpts);
       } catch (e) {
         lastError = e;
+
+        // The client's link is the later connection's, and not this one's to clean up.
+        if (replaced()) throw new Error(CONNECT_CANCELLED_MESSAGE, { cause: e });
+
+        // The device chosen is the one to try again, with no second chooser.
+        if (!connectOpts.device && this._transport instanceof WebBluetoothTransport) {
+          connectOpts.device = this._transport.device;
+        }
+        const { device } = connectOpts;
+        const tries = device ? triesOn(device) : 0;
 
         // An explicit disconnect() during the attempt is a user cancel, not a
         // transient link drop — tear down and stop retrying.
@@ -648,9 +689,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         const msg = e instanceof Error ? e.message : String(e);
         const isRequestTimeout = /request timeout/i.test(msg);
         // The second is WebBluetoothTransport giving up on a link that is up but
-        // whose services are never found; it has closed the link.
+        // whose services are never found; it has closed the link. The last is Chrome
+        // refusing the link at once, the sensor having missed the start of it. One that
+        // is off takes 8 s to be refused, and is not tried again (DEV-1878).
         const isGattDisconnected =
-          /gatt server is disconnected|services were not found within/i.test(msg);
+          /gatt server is disconnected|services were not found within/i.test(msg) ||
+          wasRefusedSoon(e);
         const isUnexpectedResponseProperty =
           retryOnUnexpectedProperty && /Unexpected response property/i.test(msg);
 
@@ -680,9 +724,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
             await this._retryBootstrapInPlaceWithBudget(
               clampedPairingTimeoutMs,
               clampedDefaultTimeoutMs,
+              override,
+              stopped,
             );
             return true;
           } catch (bootstrapRetryError) {
+            if (replaced()) {
+              throw new Error(CONNECT_CANCELLED_MESSAGE, { cause: bootstrapRetryError });
+            }
             if (this._connectCancelRequested) {
               await this._cleanupFailedBleConnectAttempt(retrySettleMs);
               throw new Error(CONNECT_CANCELLED_MESSAGE, { cause: bootstrapRetryError });
@@ -710,8 +759,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         });
 
         await this._cleanupFailedBleConnectAttempt(retrySettleMs);
+        // Another client, or a DFU, has come to use the device: it is left to that one.
+        if (!stopped() && device && triesOn(device) !== tries) throw e;
       } finally {
-        this._bootstrapRequestTimeoutOverrideMs = null;
+        if (this._bootstrapRequestTimeoutOverride === override) {
+          this._bootstrapRequestTimeoutOverride = null;
+        }
       }
     }
 
@@ -823,19 +876,23 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     // our own 'disconnected' below (preserving the previous single emit).
     this._suppressDisconnectedEvent = true;
     this._unwireTransport();
+    const transport = this._transport;
     try {
-      await this._transport?.disconnect();
+      await Promise.all([this._linkClosing, transport?.disconnect()]);
     } catch {
       /* ignore */
     }
     this._suppressDisconnectedEvent = false;
 
-    this._transport = null;
-    this._mode = 'idle';
-    this._transportKind = null;
-    this.port = null;
-    this.tx = this.rx = null;
-    this.service = this.server = this.device = null;
+    // Not what a connect() that did not wait for this has put there since.
+    if (this._transport === transport) {
+      this._transport = null;
+      this._mode = 'idle';
+      this._transportKind = null;
+      this.port = null;
+      this.tx = this.rx = null;
+      this.service = this.server = this.device = null;
+    }
 
     this.emit('disconnected', { kind });
     return true;
@@ -1188,8 +1245,8 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   ): Promise<{ payload: Uint8Array }> {
     const { command, property } = parseHeader(opcode & 0xff);
     const effectiveTimeoutMs =
-      this._bootstrapRequestTimeoutOverrideMs != null && timeoutMs === 3000
-        ? this._bootstrapRequestTimeoutOverrideMs
+      this._bootstrapRequestTimeoutOverride != null && timeoutMs === 3000
+        ? this._bootstrapRequestTimeoutOverride.ms
         : timeoutMs;
     const rsp = await this._requestByCommand(command, property, payloadBytes, effectiveTimeoutMs);
     return { payload: rsp.payload };

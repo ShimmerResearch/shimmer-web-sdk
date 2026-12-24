@@ -41,7 +41,16 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **Checked in Chrome 159 on Windows 11,** with the radio traced, by disconnecting and connecting again 0.1 or 1.5 s later:
     - an SR68-10 paired with a passkey. Of 131 cycles, 120 were ready within 2.5 s. The other 11 took up to 61.6 s, most of them because the old link was still up. None failed, and one needed a second try, where 11 of 47 did before. Chrome refused a connection twice, and those were ready in 0.7 and 0.8 s;
     - an SR61-6 that is not paired. All 24 cycles connected at the first try. Windows held one link, which was back in 7.8 s, where one took 49.3 s before.
-  - **After either wait, a refused connection no longer fails the try.** When the radio misses the start of a new link, Chrome can refuse the connection with "Connection attempt failed". The SDK now connects once more. A `connect()` with no old link to wait for still fails then, and `connectWithRetry()` does not try again after that message, as before.
+  - **After either wait, a refused connection no longer fails the try.** When the radio misses the start of a new link, Chrome can refuse the connection with "Connection attempt failed". The SDK now connects once more, if that was within 2 s.
+  - **`shimmer-host-core`** gets the same rule under DEV-1888.
+- **`connectWithRetry()` tries again when Chrome refuses a connection at once** (DEV-1878). It gave up on "Connection attempt failed", which comes when the sensor misses the start of a new link.
+  - **Only a refusal within 2 s is tried again.** In Chrome on Windows, 33 of 33 such refusals took 0.09 to 0.33 s. A sensor that is off, or in its bootloader, is refused in the same words after 7.7 to 8.0 s, 22 of 22, and is still reported then and not three times as late. After a Disconnect it had come to take 16 s, and takes 8 s again.
+  - **`onRetry` gets the reason `gatt-disconnected`,** with Chrome's words in `error`.
+  - **`connect()` still makes one try,** and fails with Chrome's words.
+  - **Every retry, whatever its reason,** now uses the device the user first chose. It showed the chooser again before.
+  - **A retry no longer takes the link from a newer connection.** None is made if another client has come to use the device in the 0.25 s before it. On the same client, a new connection of any kind ends an earlier `connectWithRetry()` with "Connect cancelled", and gets the link. Either could leave both unconnected before.
+  - **A transport whose connection was refused,** or came up after a later one had begun, no longer closes the later one's link or stops its notifications.
+  - **Checked in Chrome 159 on Windows 11** on an SR68-10 paired with a passkey. All of 420 reconnects after a dropped link connected. Chrome refused 10 of them at once, and those were ready within 1.3 s. Switched off, the sensor was reported in 8.1 to 8.2 s, after one connection.
   - **`shimmer-host-core`** gets the same rule under DEV-1888.
 - **A reconnect no longer waits 45 s when Windows has held on to a link that dropped** (DEV-1848). This is in Chrome on Windows, for a link that had been up and working. DEV-1844 covered only one that dropped as it opened.
   - **Why:** Windows sometimes opens such a link again by itself, within about 10 ms, and holds it. `gatt.connect()` then resolves at once and `getPrimaryService()` never settles. The SDK waited its full 45 s before letting go.
