@@ -40,7 +40,7 @@
  *
  * How long that takes is up to every program on the computer that has the device
  * open. With none, Windows ended the link 3.1 s after Chrome let go. A paired
- * device was kept for up to 57 s, and with no browser running too. Each of those
+ * device was kept for up to 58 s, and with no browser running too. Each of those
  * slow releases came 3 s after another program, which looks to open every paired
  * device whose link comes up, closed a batch of handles. A page cannot hurry
  * that, but it can hear the link end, and connect then. The fixed wait before
@@ -59,7 +59,7 @@
  */
 
 /** How long a link that Chrome has let go of may take to end. The longest
- * measured was 57 s, on a paired device that another program had open. */
+ * measured was 58 s, on a paired device that another program had open. */
 const LINK_END_LIMIT_MS = 75000;
 
 /** Between the end of that link and the next connection, so that links which end
@@ -197,9 +197,21 @@ export async function untilLinkEnds(
   // connection takes says nothing: one on the last link then took 4 to 430 ms, and
   // over AT_ONCE_MS in 5 of 10.
   let justClosed = true;
+  let refused = false;
   for (;;) {
     const asked = Date.now();
-    await gatt.connect();
+    try {
+      await gatt.connect();
+    } catch (e) {
+      // The last link has ended, and the device missed the start of the new one before
+      // Chrome could say it was connected. That was over in 0.3 s, and Windows did not
+      // open it again, 3 times of 3. So once is no reason to fail.
+      if (refused || !isLatestTry()) throw e;
+      refused = true;
+      justClosed = false;
+      await sleep(LINK_ENDED_PAUSE_MS);
+      continue;
+    }
     const opened = Date.now() - asked >= AT_ONCE_MS;
     // The last link has ended, and Chrome had to open this one.
     if (opened && !justClosed) break;

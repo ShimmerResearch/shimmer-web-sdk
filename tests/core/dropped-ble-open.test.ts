@@ -598,6 +598,43 @@ describe('a good BLE link that the page closes itself, in Chrome on Windows', ()
     expect(calls).not.toContain('disconnect');
   });
 
+  it('and that has ended, is followed by one more connection if Chrome refuses the first', async () => {
+    const { device, transport, calls, refuse } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    calls.length = 0;
+    refuse();
+    const next = watch(transportTo(device).connect());
+    await pass(REOPEN_MS);
+    expect(next()).toBe('connected');
+    expect(calls).toEqual(['connect', 'connect', 'connect', 'found']);
+  });
+
+  it('and that has ended, is followed by no more than one more if Chrome refuses that too', async () => {
+    const { device, transport, calls, refuse } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    calls.length = 0;
+    refuse();
+    refuse();
+    const next = watch(transportTo(device).connect());
+    await pass(100);
+    expect(next()).toBe('Connection attempt failed.');
+    expect(calls).toEqual(['connect', 'connect']);
+  });
+
+  it('is waited for, and a refusal of the connection after it does not fail the try', async () => {
+    const { device, transport, refuse } = await up({ releaseMs: 3100 });
+    await transport.disconnect();
+    const next = watch(transportTo(device).connect());
+    await pass(3100);
+    refuse();
+    await pass(50 + REOPEN_MS - 1);
+    expect(next()).toBeNull();
+    await pass(1);
+    expect(next()).toBe('connected');
+  });
+
   it('elsewhere is not waited for', async () => {
     runOn('macOS');
     const { device, transport, calls } = await up();

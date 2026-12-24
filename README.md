@@ -843,7 +843,7 @@ client.onDisconnect = () => {
 - **That wait is usually about 3 s, and can be close to a minute on a paired
   sensor.** Windows ends the link about 3 s after the last program on the
   computer closes the sensor. A program that opens every paired device can keep
-  it for longer: up to 57 s on the PC this was measured on, though never an
+  it for longer: up to 58 s on the PC this was measured on, though never an
   unpaired sensor. A page cannot hurry that. The SDK connects as soon as the
   link ends, and gives up after 75 s (DEV-1878). A try that reaches the 30 s
   deadline first loses nothing, because the next one goes on waiting. If your
