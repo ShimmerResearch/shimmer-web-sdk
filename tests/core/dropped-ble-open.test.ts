@@ -946,6 +946,35 @@ describe('a good BLE link that the page closes itself, in Chrome on Windows', ()
     expect(calls).toEqual(['connect', 'connect']);
   });
 
+  it('and that has ended, is followed by no other connection if the device is no longer there', async () => {
+    const { device, transport, calls, leave, refuse, comeBack } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    leave();
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    // As long as Chrome takes to refuse a connection to a sensor that is off.
+    await pass(7700);
+    refuse();
+    comeBack();
+    await pass(1000);
+    expect(next()).toBe('Connection attempt failed.');
+    expect(calls).toEqual(['connect']);
+  });
+
+  it('and that has ended, is followed by no other connection if the page cancels the first', async () => {
+    const { device, transport, calls, refuse } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    calls.length = 0;
+    // What Chrome says after the page's own gatt.disconnect().
+    refuse('The GATT connect attempt was cancelled.');
+    const next = watch(transportTo(device).connect());
+    await pass(1000);
+    expect(next()).toBe('The GATT connect attempt was cancelled.');
+    expect(calls).toEqual(['connect']);
+  });
+
   it('is waited for, and a refusal of the connection after it does not fail the try', async () => {
     const { device, transport, refuse } = await up({ releaseMs: 3100 });
     await transport.disconnect();
@@ -996,6 +1025,19 @@ describe('a BLE connection that comes to nothing', () => {
     expect(connect()).toBe('Connection attempt failed.');
     await laterLinkDrops(fake);
     expect(drops).not.toHaveBeenCalled();
+  });
+
+  it('because it was refused, does not close the link of a later one', async () => {
+    const { device, refuse } = fakeChromeOnWindows(good);
+    const transport = transportTo(device);
+    refuse();
+    watch(transport.connect());
+    await pass(0);
+    const later = watch(transportTo(device).connect());
+    await pass(600);
+    expect(later()).toBe('connected');
+    await transport.disconnect();
+    expect(device.gatt!.connected).toBe(true);
   });
 
   it('because it was refused, still reports the drop of a link it then opens', async () => {

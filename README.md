@@ -175,7 +175,10 @@ the link itself works perfectly well.
 
 `connect()` makes one try. `connectWithRetry()` makes up to three, and is the
 one to use where a passkey may have to be typed or a connection may drop as it
-opens. A drop before `connected` is not announced as `disconnected`: the
+opens. It also tries again when the browser refuses the connection within 2 s,
+which happens now and then when the sensor misses the start of it. A sensor that
+is off is not tried again: Chrome on Windows refuses that after about 8 s, in the
+same words. A drop before `connected` is not announced as `disconnected`: the
 rejected `connect()` reports it.
 
 `startStreaming()` and `writeOperationalConfig()` can take a few seconds. The

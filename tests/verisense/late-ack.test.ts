@@ -14,7 +14,7 @@ import { buildHeader } from '../../src/devices/verisense/protocol.js';
  */
 
 type Internals = {
-  _bootstrapRequestTimeoutOverrideMs: number | null;
+  _bootstrapRequestTimeoutOverride: { ms: number } | null;
   _pending: unknown;
   _mode: string;
   _wireTransport(t: LoopbackTransport): void;
@@ -114,7 +114,7 @@ describe('a request whose ACK waits for the sensors (DEV-1784)', () => {
 
   it("the bootstrap's own timeout still applies to its reads, and to nothing else", async () => {
     const { v } = onOpenLink();
-    internals(v)._bootstrapRequestTimeoutOverrideMs = 1500;
+    internals(v)._bootstrapRequestTimeoutOverride = { ms: 1500 };
 
     const read = watch(v.readOperationalConfig());
     await vi.advanceTimersByTimeAsync(1500);

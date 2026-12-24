@@ -106,7 +106,16 @@ const DROPS_AS_IT_OPENS_MS = 250;
 /** How many new links a try may lose, soon or late, before it fails. */
 const LOST_LIMIT = 3;
 
+/** A connection refused within this was to a device that missed the start of it: 86 to
+ * 325 ms, 33 of 33. One to a device that was off, or in its bootloader, was refused
+ * in the same words after 7.7 to 8.0 s, 22 of 22. All in Chrome on Windows. */
+const REFUSED_SOON_MS = 2000;
+
+const refusedSoon = new WeakSet<object>();
+
 interface DeviceLink {
+  /** Counts the tries that have come to use the device, those still waiting among them. */
+  comers: number;
   /** Counts the tries that have begun to use the device. */
   tries: number;
   lettingGo: Promise<void> | null;
@@ -129,6 +138,7 @@ function linkOf(device: BluetoothDevice): DeviceLink {
   let link = links.get(device);
   if (!link) {
     link = {
+      comers: 0,
       tries: 0,
       lettingGo: null,
       dropped: false,
@@ -153,11 +163,37 @@ function onWindows(): boolean {
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Resolves once nothing is being let go of on `device`: at once if nothing is.
- * The link can still be up then: see {@link untilLinkEnds}.
+ * For a try that has come to use `device`, and is counted by {@link triesOn}. Resolves
+ * once nothing is being let go of on it: at once if nothing is. The link can still be up
+ * then: see {@link untilLinkEnds}.
  */
 export function whenLetGo(device: BluetoothDevice): Promise<void> {
-  return links.get(device)?.lettingGo ?? Promise.resolve();
+  const link = linkOf(device);
+  link.comers++;
+  return link.lettingGo ?? Promise.resolve();
+}
+
+/**
+ * Whether `error` is Chrome refusing a connection so soon that the device is likely to
+ * be there, so that another try is worth making. Not where a later try has begun.
+ */
+export function wasRefusedSoon(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && refusedSoon.has(error);
+}
+
+async function openGatt(
+  gatt: BluetoothRemoteGATTServer,
+  isLatestTry: () => boolean,
+): Promise<BluetoothRemoteGATTServer> {
+  const asked = Date.now();
+  try {
+    return await gatt.connect();
+  } catch (e) {
+    const soon = Date.now() - asked < REFUSED_SOON_MS;
+    if (soon && isLatestTry() && e instanceof Error && /connection attempt failed/i.test(e.message))
+      refusedSoon.add(e);
+    throw e;
+  }
 }
 
 /**
@@ -169,6 +205,11 @@ export function beginTry(device: BluetoothDevice): () => boolean {
   const link = linkOf(device);
   const n = ++link.tries;
   return () => link.tries === n;
+}
+
+/** How many tries have come to use `device`: more than before if another has since. */
+export function triesOn(device: BluetoothDevice): number {
+  return linkOf(device).comers;
 }
 
 /** Say that a link to `device` which was up has dropped, the host not having closed it. */
@@ -247,12 +288,12 @@ export async function untilLinkEnds(
     const had = gatt.connected;
     const asked = Date.now();
     try {
-      await gatt.connect();
+      await openGatt(gatt, isLatestTry);
     } catch (e) {
       // The last link has ended, and the device missed the start of the new one before
       // Chrome could say it was connected. That was over in 0.3 s, and Windows did not
       // open it again, 3 times of 3. So once is no reason to fail.
-      if (refused || !isLatestTry()) throw e;
+      if (refused || !wasRefusedSoon(e)) throw e;
       refused = true;
       await orCancelled(sleep(LINK_ENDED_PAUSE_MS));
       continue;
@@ -346,16 +387,19 @@ export async function untilLinkEnds(
  * opened by itself after the last one dropped. Such a link can be good, so it is
  * only a reason to look for its services for less time. Where the page is connected
  * already, by an earlier try, that one's connection is the one meant.
+ *
+ * @param isLatestTry what {@link beginTry} returned
  */
 export async function connectGatt(
   device: BluetoothDevice,
+  isLatestTry: () => boolean,
 ): Promise<{ server: BluetoothRemoteGATTServer; maybeHeld: boolean }> {
   const gatt = device.gatt!;
   const link = linkOf(device);
   const had = gatt.connected;
   const suspect = onWindows() && link.dropped;
   const asked = Date.now();
-  const server = await gatt.connect();
+  const server = await openGatt(gatt, isLatestTry);
   if (!had) link.maybeHeld = suspect && Date.now() - asked < AT_ONCE_MS;
   return { server, maybeHeld: link.maybeHeld };
 }

@@ -268,6 +268,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (opening.overtaken() && this._opening === opening) this._linkGivenUp = true;
       throw e;
     }
+    // Nor is it this one's where it opened all the same.
+    if (opening.overtaken() && this._opening === opening) this._linkGivenUp = true;
   }
 
   private async _openLink(
@@ -286,14 +288,17 @@ export class WebBluetoothTransport implements ShimmerTransport {
     // never missed.
     device.addEventListener('gattserverdisconnected', this._onGattServerDisconnected);
 
-    const { server, maybeHeld } = await connectGatt(device).catch((e: unknown): never => {
-      // Refused, so any drop from now on is another connection's. Not where a
-      // later connect() of this transport is listening.
-      if (this._opening === opening) {
-        device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
-      }
-      throw e;
-    });
+    const { server, maybeHeld } = await connectGatt(device, isLatestTry).catch(
+      (e: unknown): never => {
+        // Refused, so any link or drop from now on is another connection's. Not where
+        // a later connect() of this transport is listening.
+        if (this._opening === opening) {
+          this._linkGivenUp = true;
+          device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+        }
+        throw e;
+      },
+    );
     if (opening.ended) {
       // Connected after disconnect(), which had no link to close.
       if (isLatestTry()) closeLink(device);
@@ -425,10 +430,13 @@ export class WebBluetoothTransport implements ShimmerTransport {
   async disconnect(): Promise<void> {
     const opening = this._opening;
     opening?.end();
+    // Nor is a link this transport's to close where a later try began before it was up,
+    // or its notifications to stop: Chrome gives both tries the same characteristic.
+    const isOurs = () => !this._linkGivenUp && !opening?.overtaken();
     try {
       if (this._notifyChar) {
         try {
-          await this._notifyChar.stopNotifications();
+          if (isOurs()) await this._notifyChar.stopNotifications();
         } catch {
           /* ignore */
         }
@@ -439,7 +447,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       }
       if (this._rxFlowChar) {
         try {
-          await this._rxFlowChar.stopNotifications();
+          if (isOurs()) await this._rxFlowChar.stopNotifications();
         } catch {
           /* ignore */
         }
@@ -448,8 +456,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      // Nor is a link this transport's to close where a later try began before it was up.
-      if (!this._linkGivenUp && !opening?.overtaken() && this._device) closeLink(this._device);
+      if (isOurs() && this._device) closeLink(this._device);
     } finally {
       this._server = null;
       this._service = null;
