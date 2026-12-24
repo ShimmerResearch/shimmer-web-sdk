@@ -175,6 +175,45 @@ describe('VerisenseBleDevice.connectWithRetry() after a live link drops', () => 
   });
 });
 
+describe('VerisenseBleDevice after its own disconnect()', () => {
+  it('is not kept waiting where the sensor ends the link and Windows holds it', async () => {
+    const { device, drop } = verisense({ drops: 0, connectMs: 100, findMs: 500 });
+    const first = new VerisenseBleDevice({ debug: false });
+    watch(first.connectWithRetry({ device }));
+    await pass(700);
+    await first.disconnect();
+    drop({ held: true });
+    const onRetry = vi.fn();
+    const second = new VerisenseBleDevice({ debug: false });
+    const again = watch(second.connectWithRetry({ device, onRetry }));
+    await pass(9000);
+    expect(again()).toBe('done');
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it.each([3100, 54_100])(
+    'connects without a retry once Windows has ended the link, %i ms later',
+    async (releaseMs) => {
+      const { device } = verisense({ drops: 0, connectMs: 100, findMs: 500, releaseMs });
+      const first = new VerisenseBleDevice({ debug: false });
+      const connect = watch(first.connectWithRetry({ device }));
+      await pass(700);
+      expect(connect()).toBe('done');
+      void first.disconnect();
+      await pass(100);
+
+      const onRetry = vi.fn();
+      const second = new VerisenseBleDevice({ debug: false });
+      const again = watch(second.connectWithRetry({ device, onRetry }));
+      await pass(releaseMs - 200);
+      expect(again()).toBeNull();
+      await pass(1000);
+      expect(again()).toBe('done');
+      expect(onRetry).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('the DFU helpers after a drop as the connection opens', () => {
   /** web-bluetooth-dfu v1.2.1's own connect: it says the same of every failed lookup. */
   async function gattConnect(device: BluetoothDevice): Promise<void> {
@@ -226,6 +265,31 @@ describe('the DFU helpers after a drop as the connection opens', () => {
       expect(done()).toBe('done');
       expect(calls).toEqual(letGoThenFound);
     }
+  });
+
+  it('a failure on a live link closes it, and the retry waits for its end', async () => {
+    const { device, calls } = fakeChromeOnWindows({ drops: 0, connectMs: 100, releaseMs: 3100 });
+    const dfu = library();
+    const { setDfuMode } = dfu;
+    dfu.setDfuMode = async (d) => {
+      dfu.setDfuMode = setDfuMode;
+      await gattConnect(d);
+      throw new Error('GATT operation failed for unknown reason.');
+    };
+    const enter = watch(setVerisenseDfuModeWithRetry(dfu, device));
+    await pass(3100);
+    expect(enter()).toBeNull();
+    await pass(1000);
+    expect(enter()).toBe('done');
+    expect(calls).toEqual([
+      'connect',
+      'found',
+      'disconnect',
+      'connect',
+      'watch',
+      'connect',
+      'found',
+    ]);
   });
 
   it('elsewhere the drop is tried again, with nothing to let go of', async () => {

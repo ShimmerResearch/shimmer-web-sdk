@@ -23,7 +23,16 @@ const image = (name: string): VerisenseDfuImage => ({
 });
 
 const fakeDevice = () => {
-  const gatt = { connected: true, disconnect: vi.fn(() => (gatt.connected = false)) };
+  const gatt = {
+    connected: true,
+    disconnect: vi.fn(() => (gatt.connected = false)),
+    // On Windows a retry waits for the link that was closed to end, and connects.
+    connect: vi.fn(async () => {
+      gatt.connected = true;
+      return gatt;
+    }),
+    getPrimaryServices: vi.fn(async () => []),
+  };
   return { gatt } as unknown as BluetoothDevice & { gatt: typeof gatt };
 };
 

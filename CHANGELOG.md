@@ -21,6 +21,15 @@ This project follows [Semantic Versioning](https://semver.org/).
     - a connection made to drop as it opened, 5 times on each. All 10 came back at the first retry, in 4.5 to 5.0 s where Windows kept the link 3 s, which was 6.5 to 6.9 s before, and in 20.2 and 30.5 s where it kept it longer.
   - **Not checked:** a Shimmer3R with this change, and a passkey typed for the first time.
   - **`shimmer-host-core`** gets the same rule under DEV-1888.
+- **Connecting again soon after a disconnect no longer meets the old link, in Chrome on Windows** (DEV-1878). Part of the time the next `connect()` failed, or hung for 45 s, and `connectWithRetry()` had to try again.
+  - **Why:** a Verisense ends the link itself when the client disconnects, and Windows sometimes opens it again by itself within about 50 ms. The next `connect()` joined that link and failed when it ended. Windows keeps such a link for 3 s or more, as above, and sometimes until it is let go of.
+  - **Now:** the next `connect()` waits for that link to end, and connects then. One that is still up after 4 s is let go of, because Windows may be holding it. A connection that was not there at once, in under 30 ms, is left for 45 s, because it can be a new one with someone typing a passkey.
+  - **It is wherever the SDK closes a link:** `WebBluetoothTransport`, so every client has it, the two DFU helpers, and `VerisenseBleDevice` when it enters the bootloader. On other platforms nothing changes.
+  - **Checked in Chrome 159 on Windows 11,** with the radio traced, by disconnecting and connecting again 0.1 or 1.5 s later:
+    - an SR68-10 paired with a passkey. Of 60 cycles, 53 were ready within 2.5 s, and 6 took longer, 2.7 to 56.3 s, because the old link was still up. None needed a second try, where 11 of 47 did before;
+    - an SR61-6 that is not paired. All 24 cycles connected at the first try. Windows held one link, which was back in 7.8 s, where one took 49.3 s before.
+  - **Not covered:** Chrome refuses the connection when the radio misses its start, with "Connection attempt failed", and `connectWithRetry()` does not try again after that. It happened in 1 of those 60 cycles, and the next connection worked.
+  - **`shimmer-host-core`** gets the same rule under DEV-1888.
 - **A reconnect no longer waits 45 s when Windows has held on to a link that dropped** (DEV-1848). This is in Chrome on Windows, for a link that had been up and working. DEV-1844 covered only one that dropped as it opened.
   - **Why:** Windows sometimes opens such a link again by itself, within about 10 ms, and holds it. `gatt.connect()` then resolves at once and `getPrimaryService()` never settles. The SDK waited its full 45 s before letting go.
   - **Now:** after a drop, a connection that is there in under 30 ms has 3 s to find its services, then is let go of. `connect()` rejects with "The device's services were not found within 3 s", and `connectWithRetry()` tries again. Every other connection still has 45 s, and so does the try after one that was cut short.

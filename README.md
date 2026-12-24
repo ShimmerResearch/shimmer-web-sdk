@@ -848,6 +848,11 @@ client.onDisconnect = () => {
   link ends, and gives up after 75 s (DEV-1878). A try that reaches the 30 s
   deadline first loses nothing, because the next one goes on waiting. If your
   sensors are often slow to come back, look for such a program on the PC.
+- **A `connect()` soon after your own `disconnect()` waits in the same way.**
+  Windows can keep the link you closed for as long, or open it again after the
+  sensor has ended it. A connection made meanwhile would fail when that link
+  ends. One that is still up after 4 s is let go of as well, because Windows may
+  be holding it.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.

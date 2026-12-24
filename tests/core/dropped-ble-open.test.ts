@@ -217,18 +217,18 @@ describe('a BLE link that drops once it is up, in Chrome on Windows', () => {
     expect(next()).toBe('connected');
   });
 
-  it('a link found again puts the full 45 s back', async () => {
+  it('a link found again and closed is let go of after 4 s, then has the full 45 s', async () => {
     const { device, drop, settings } = await up();
     drop();
     const second = transportTo(device);
     watch(second.connect());
     await pass(600);
     await second.disconnect();
-    // Held by Windows for something else: at once, and slow, with no drop before it.
+    // Held by Windows for something else: at once, and slow, so it looks like one to let go of.
     drop({ held: true, answers: true });
-    settings.findMs = 20_000;
+    settings.findMs = 44_999;
     const next = watch(transportTo(device).connect());
-    await pass(20_000);
+    await pass(4000 + WINDOWS_RELEASE_MS + 50 + 100 + 44_999);
     expect(next()).toBe('connected');
   });
 
@@ -467,6 +467,146 @@ describe('a held BLE link that was let go of, until Windows ends it', () => {
     await pass(20_020);
     expect(next()).toBe('connected');
     expect(calls).toEqual(['connect', 'watch', 'connect', 'found']);
+  });
+});
+
+describe('a good BLE link that the page closes itself, in Chrome on Windows', () => {
+  // As measured: every time on an unpaired sensor, and 43 to 54 s on a paired one.
+  it.each([3100, 54_100])(
+    'that Windows keeps for %i ms more, is waited for by the next connect(), which does not fail',
+    async (releaseMs) => {
+      const { device, transport, calls } = await up({ releaseMs });
+      await transport.disconnect();
+      await pass(1000);
+      calls.length = 0;
+      const next = watch(transportTo(device).connect());
+      await pass(releaseMs - 1000 + REOPEN_MS - 1);
+      expect(next()).toBeNull();
+      await pass(1);
+      expect(next()).toBe('connected');
+      expect(calls).toEqual([
+        // One that is up for 4 s more might be held, and is let go of once.
+        ...(releaseMs > 5000 ? ['connect', 'watch', 'disconnect'] : []),
+        ...['connect', 'watch', 'connect', 'connect', 'found'],
+      ]);
+    },
+  );
+
+  it('and that has ended by the next connect(), costs it nothing', async () => {
+    const { device, transport } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    const next = watch(transportTo(device).connect());
+    await pass(600);
+    expect(next()).toBe('connected');
+  });
+
+  it('leaves the next connection the full 45 s', async () => {
+    const { device, transport, settings } = await up({ releaseMs: 11_000 });
+    await transport.disconnect();
+    settings.findMs = 44_999;
+    const next = watch(transportTo(device).connect());
+    await pass(11_000 + 50 + 100 + 44_999);
+    expect(next()).toBe('connected');
+  });
+
+  it('can be connected to again by the same transport, which reports only the new drop', async () => {
+    const { transport, drops, drop } = await up();
+    await transport.disconnect();
+    const next = watch(transport.connect());
+    await pass(WINDOWS_RELEASE_MS + REOPEN_MS);
+    expect(next()).toBe('connected');
+    expect(drops).not.toHaveBeenCalled();
+    drop();
+    expect(drops).toHaveBeenCalledTimes(1);
+  });
+
+  it('while the device ends it and Windows holds it, is let go of by the next try', async () => {
+    // A Verisense is told of the disconnect, and can end the link first.
+    const { device, transport, drop, notifyChar } = await up();
+    notifyChar.stopNotifications = async () => void drop({ held: true });
+    await transport.disconnect();
+    await pass(1000);
+    const first = watch(transportTo(device).connect());
+    await pass(3000);
+    expect(first()).toMatch(/services were not found within 3 s/);
+    const next = watch(transportTo(device).connect());
+    await pass(WINDOWS_RELEASE_MS + REOPEN_MS);
+    expect(next()).toBe('connected');
+  });
+
+  it('and that Windows opens again and holds, is let go of after 4 s', async () => {
+    // Seen on the bench: a Verisense ends the link as the page closes it.
+    const { device, transport, calls, drop } = await up();
+    await transport.disconnect();
+    drop({ held: true });
+    await pass(1000);
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    await pass(4000 + WINDOWS_RELEASE_MS + REOPEN_MS - 1);
+    expect(next()).toBeNull();
+    await pass(1);
+    expect(next()).toBe('connected');
+    expect(calls).toEqual([
+      ...['connect', 'watch', 'disconnect'],
+      ...['connect', 'watch', 'connect', 'connect', 'found'],
+    ]);
+  });
+
+  it('and that Windows holds, is let go of whatever the connection after it takes', async () => {
+    const { device, transport, drop } = await up({ endingConnectMs: 430 });
+    await transport.disconnect();
+    drop({ held: true });
+    await pass(1000);
+    const next = watch(transportTo(device).connect());
+    await pass(4000 + WINDOWS_RELEASE_MS + REOPEN_MS);
+    expect(next()).toBe('connected');
+  });
+
+  it('and that Windows holds, but is not there at once, is let go of after 45 s', async () => {
+    // It could be a new link, with someone typing a passkey.
+    const { device, transport, drop } = await up({ heldConnectMs: 196 });
+    await transport.disconnect();
+    drop({ held: true });
+    await pass(1000);
+    const next = watch(transportTo(device).connect());
+    await pass(196 + 45_000 + WINDOWS_RELEASE_MS + REOPEN_MS - 1);
+    expect(next()).toBeNull();
+    await pass(1);
+    expect(next()).toBe('connected');
+  });
+
+  it('and that is kept by another program, is let go of no more than once more', async () => {
+    const { device, transport, calls } = await up({ releaseMs: 54_100 });
+    await transport.disconnect();
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    await pass(54_100 + REOPEN_MS);
+    expect(next()).toBe('connected');
+    expect(calls.filter((c) => c === 'disconnect')).toHaveLength(1);
+  });
+
+  it('and that has ended, leaves the next connection time for a passkey', async () => {
+    const { device, transport, settings, calls } = await up();
+    await transport.disconnect();
+    await pass(10_000);
+    settings.findMs = 44_999;
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    await pass(100 + 44_999);
+    expect(next()).toBe('connected');
+    expect(calls).not.toContain('disconnect');
+  });
+
+  it('elsewhere is not waited for', async () => {
+    runOn('macOS');
+    const { device, transport, calls } = await up();
+    await transport.disconnect();
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    await pass(600);
+    expect(next()).toBe('connected');
+    expect(calls).toEqual(['connect', 'found']);
   });
 });
 

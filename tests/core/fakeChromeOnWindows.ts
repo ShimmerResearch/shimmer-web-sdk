@@ -31,6 +31,9 @@ export interface FakeChromeOptions {
   /** How long `connect()` takes on a link that is about to end. Default 0; it took
    * 4 to 430 ms right after Chrome had let go of the link. Read at each connection. */
   endingConnectMs?: number;
+  /** How long `connect()` takes on a link that Windows holds. Default 0; it took 196 ms
+   * once. Read at each connection. */
+  heldConnectMs?: number;
   /** The device's answer to a write, sent as one notification. */
   answer?: (bytes: Uint8Array) => Uint8Array | null;
 }
@@ -141,7 +144,7 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       }
       if (connected) return gatt;
       const ending = Date.now() < goneAt;
-      const takes = ending ? opts.endingConnectMs : held ? 0 : opts.connectMs;
+      const takes = ending ? opts.endingConnectMs : held ? opts.heldConnectMs : opts.connectMs;
       if (takes) await sleep(takes);
       const n = ++connects;
       connected = true;
@@ -158,7 +161,10 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       calls.push(connected ? 'disconnect' : 'disconnect, ignored');
       if (!connected) return;
       deaf = false;
-      if (held && Date.now() - upAt >= TOO_SOON_MS) {
+      // Windows keeps a good link up for as long, once Chrome has closed it. One that
+      // is ending already ends no later for being closed again.
+      const good = !held && goneAt <= Date.now() && isWindows();
+      if (good || (held && Date.now() - upAt >= TOO_SOON_MS)) {
         goneAt = Date.now() + (releases.length > 1 ? releases.shift()! : releases[0]);
         held = false;
       }
@@ -198,12 +204,14 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     drop: (after: { held?: boolean; answers?: boolean } = {}) => {
       held = after.held ?? false;
       deaf = held && !after.answers;
+      goneAt = 0;
       down();
     },
     /** The device goes out of reach: `connect()` stays pending until it is back. */
     leave: () => {
       inRange = false;
       held = deaf = false;
+      goneAt = 0;
     },
     comeBack: () => {
       inRange = true;
@@ -219,6 +227,9 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
     },
   };
 }
+
+const isWindows = (): boolean =>
+  (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform === 'Windows';
 
 /** Makes the browser say it runs on `platform`. Undo with `vi.unstubAllGlobals()`. */
 export function runOn(platform: 'Windows' | 'macOS'): void {

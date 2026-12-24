@@ -1,6 +1,7 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
 import {
   beginTry,
+  closeLink,
   connectGatt,
   letGo,
   linkDropped,
@@ -227,6 +228,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
    * after 75 s. See `heldLink.ts`. A service still not found after 45 s fails the
    * connection too, and is let go of in the same way. After a link that was up
    * drops, that is 3 s for a connection that Windows looks to be holding.
+   * There, a `connect()` soon after {@link disconnect} waits in the same way for
+   * the link that was closed to end, and lets go of one still up after 4 s.
    * {@link disconnect} ends a `connect()` that is running.
    */
   async connect(): Promise<void> {
@@ -269,7 +272,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
     });
     if (opening.ended) {
       // Connected after disconnect(), which had no link to close.
-      if (isLatestTry()) server.disconnect();
+      if (isLatestTry()) closeLink(device);
       return opening.whenEnded;
     }
     this._server = server;
@@ -419,7 +422,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      if (!this._linkGivenUp && this._device?.gatt?.connected) this._device.gatt.disconnect();
+      if (!this._linkGivenUp && this._device) closeLink(this._device);
     } finally {
       this._server = null;
       this._service = null;
