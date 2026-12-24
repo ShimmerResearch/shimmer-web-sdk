@@ -111,6 +111,9 @@ const LOST_LIMIT = 3;
  * in the same words after 7.7 to 8.0 s, 22 of 22. All in Chrome on Windows. */
 const REFUSED_SOON_MS = 2000;
 
+/** Chrome has given up on a connection by now, whoever asked for it: see {@link openGatt}. */
+const GIVEN_UP_MS = 10000;
+
 const refusedSoon = new WeakSet<object>();
 
 interface DeviceLink {
@@ -130,6 +133,8 @@ interface DeviceLink {
   letGoAt: number;
   /** The page's connection was not there at once: Chrome may have opened a new link. */
   opened: boolean;
+  /** When Chrome was asked for the connection that it may still be making. */
+  askedAt: number | null;
 }
 
 const links = new WeakMap<BluetoothDevice, DeviceLink>();
@@ -146,6 +151,7 @@ function linkOf(device: BluetoothDevice): DeviceLink {
       ending: null,
       letGoAt: 0,
       opened: false,
+      askedAt: null,
     };
     links.set(device, link);
   }
@@ -181,15 +187,31 @@ export function wasRefusedSoon(error: unknown): boolean {
   return typeof error === 'object' && error !== null && refusedSoon.has(error);
 }
 
+/**
+ * Every `gatt.connect()` of this SDK goes through here. Chrome makes one connection to a
+ * device at a time: a call made meanwhile joins it, and is refused when it is. So a refusal
+ * is timed from the first call. A `gatt.disconnect()` cancels the calls and not the
+ * connection, which a later call still joins: on a sensor that was off, one made 0.5 s after
+ * that was refused in 0.8 s, 7.8 s after the first.
+ */
 async function openGatt(
-  gatt: BluetoothRemoteGATTServer,
+  device: BluetoothDevice,
   isLatestTry: () => boolean,
 ): Promise<BluetoothRemoteGATTServer> {
-  const asked = Date.now();
+  const link = linkOf(device);
+  const now = Date.now();
+  if (link.askedAt === null || now - link.askedAt > GIVEN_UP_MS) link.askedAt = now;
+  const { askedAt } = link;
+  const over = () => {
+    if (link.askedAt === askedAt) link.askedAt = null;
+  };
   try {
-    return await gatt.connect();
+    const server = await device.gatt!.connect();
+    over();
+    return server;
   } catch (e) {
-    const soon = Date.now() - asked < REFUSED_SOON_MS;
+    if (!(e instanceof Error && e.name === 'AbortError')) over();
+    const soon = Date.now() - askedAt < REFUSED_SOON_MS;
     if (soon && isLatestTry() && e instanceof Error && /connection attempt failed/i.test(e.message))
       refusedSoon.add(e);
     throw e;
@@ -288,7 +310,7 @@ export async function untilLinkEnds(
     const had = gatt.connected;
     const asked = Date.now();
     try {
-      await openGatt(gatt, isLatestTry);
+      await openGatt(device, isLatestTry);
     } catch (e) {
       // The last link has ended, and the device missed the start of the new one before
       // Chrome could say it was connected. That was over in 0.3 s, and Windows did not
@@ -399,7 +421,7 @@ export async function connectGatt(
   const had = gatt.connected;
   const suspect = onWindows() && link.dropped;
   const asked = Date.now();
-  const server = await openGatt(gatt, isLatestTry);
+  const server = await openGatt(device, isLatestTry);
   if (!had) link.maybeHeld = suspect && Date.now() - asked < AT_ONCE_MS;
   return { server, maybeHeld: link.maybeHeld };
 }
@@ -430,7 +452,7 @@ export function letGo(device: BluetoothDevice): void {
     // One that connects late is closed too, unless a later try has come to use it.
     const closed = (async () => {
       for (let n = 0; n < LET_GO_TRIES && !gatt.connected && link.tries === tries; n++) {
-        await gatt.connect();
+        await openGatt(device, () => link.tries === tries);
         await sleep(HOLD_MS);
       }
       if (link.tries === tries) closeLink(device, 'let go');

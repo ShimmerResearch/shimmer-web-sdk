@@ -573,6 +573,8 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     this.rx = null;
     this.service = null;
     this.server = null;
+    // A disconnect() that is running sees the transport gone, and leaves this to be done here.
+    if (this._connectCancelRequested) this.device = null;
     this._pending = null;
     this._mode = 'idle';
     this._transportKind = null;

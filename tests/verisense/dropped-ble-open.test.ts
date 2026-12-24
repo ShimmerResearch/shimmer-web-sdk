@@ -348,6 +348,110 @@ describe('VerisenseBleDevice.connectWithRetry() where Chrome refuses the connect
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  // A connection asked for while Chrome is making one joins that one, and is refused with it.
+  it.each(['the same client', 'another client'])(
+    'soon after a disconnect(), but 7.8 s after the first was asked for, does not try again (%s)',
+    async (which) => {
+      const { device, calls, leave, refuse } = verisense(good);
+      leave();
+      const v = client();
+      const first = watch(v.connectWithRetry({ device }));
+      await pass(6500);
+      await v.disconnect();
+      await pass(500);
+      const next = which === 'the same client' ? v : client();
+      const again = watch(next.connectWithRetry({ device }));
+      await pass(800);
+      refuse();
+      refuse();
+      await pass(300);
+      expect(first()).toMatch(/Connect cancelled/);
+      expect(again()).toBe(REFUSED);
+      expect(calls).toEqual(['connect', 'connect']);
+    },
+  );
+
+  it('soon after the page cancelled one, but 7.8 s after that was asked for, does not try again', async () => {
+    const { device, calls, leave, refuse } = verisense(good);
+    leave();
+    const first = watch(client().connect({ device }));
+    await pass(6500);
+    device.gatt!.disconnect();
+    await pass(500);
+    expect(first()).toMatch(/was cancelled/);
+    const again = watch(client().connectWithRetry({ device }));
+    await pass(800);
+    refuse();
+    await pass(300);
+    expect(again()).toBe(REFUSED);
+    expect(calls).toEqual(['connect', 'disconnect, ignored', 'connect']);
+  });
+
+  it('soon, long after the page cancelled one, tries again', async () => {
+    const { device, leave, refuse, comeBack } = verisense(good);
+    leave();
+    watch(client().connect({ device }));
+    await pass(1000);
+    device.gatt!.disconnect();
+    await pass(10_000);
+    const again = watch(client().connectWithRetry({ device }));
+    await pass(300);
+    refuse();
+    comeBack();
+    await pass(1000);
+    expect(again()).toBe('done');
+  });
+
+  it('soon, but 7.8 s after the one made to let go of the last link, does not try again', async () => {
+    const { device, calls, leave, refuse } = verisense(good);
+    const first = watch(client().connect({ device }));
+    await pass(300); // up, with its services not found yet
+    leave();
+    await pass(6500);
+    expect(first()).toMatch(/GATT Server is disconnected/);
+    const again = watch(client().connectWithRetry({ device }));
+    await pass(1300);
+    refuse();
+    refuse();
+    await pass(300);
+    expect(again()).toBe(REFUSED);
+    expect(calls).toEqual(['connect', 'connect', 'connect']);
+  });
+
+  it('soon after both were asked for, tries again', async () => {
+    const { device, calls, leave, refuse, comeBack } = verisense(good);
+    leave();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(100);
+    await v.disconnect();
+    const again = watch(v.connectWithRetry({ device }));
+    await pass(200);
+    refuse();
+    refuse();
+    comeBack();
+    await pass(1000);
+    expect(again()).toBe('done');
+    expect(calls).toEqual(['connect', 'connect', 'connect', 'found']);
+  });
+
+  it('soon, after one that was refused late, tries again', async () => {
+    const { device, calls, leave, refuse, comeBack } = verisense(good);
+    leave();
+    const first = watch(client().connectWithRetry({ device }));
+    await pass(7700);
+    refuse();
+    await pass(300);
+    expect(first()).toBe(REFUSED);
+    const again = watch(client().connectWithRetry({ device }));
+    await pass(300);
+    refuse();
+    comeBack();
+    await pass(1000);
+    expect(again()).toBe('done');
+    expect(calls).toEqual(['connect', 'connect', 'connect', 'found']);
+  });
+
   it('for a try that a later one has replaced, leaves the device to that one', async () => {
     const { device, calls, leave, refuse, comeBack } = verisense(good);
     leave();
@@ -402,6 +506,25 @@ describe('VerisenseBleDevice.connectWithRetry() while an earlier one waits for a
       expect(up).toBe(true);
     }
   });
+
+  // During the first request, one of its repeats, and the pause between two of those.
+  it.each([1000, 5000, 6650])(
+    'is ended by disconnect(), which leaves the client no device, %i ms after it',
+    async (ms) => {
+      const good = { drops: 0, connectMs: 100, findMs: 500 };
+      const { device, notifyChar } = verisense({ ...good, answer: () => null });
+      // So that the connection ends before the client has closed its link.
+      notifyChar.stopNotifications = () => new Promise((done) => setTimeout(done, 5));
+      const v = new VerisenseBleDevice({ debug: false });
+      const connect = watch(v.connectWithRetry({ device }));
+      await pass(ms);
+      expect(v.device).toBe(device);
+      void v.disconnect();
+      await pass(500);
+      expect(connect()).toMatch(/Connect cancelled/);
+      expect(v.device).toBeNull();
+    },
+  );
 });
 
 describe('VerisenseBleDevice where a new connection meets an old one', () => {
