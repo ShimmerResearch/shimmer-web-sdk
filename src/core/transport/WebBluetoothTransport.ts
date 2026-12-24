@@ -1,5 +1,14 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
-import { beginTry, connectGatt, letGo, linkDropped, linkGood, whenLetGo } from './heldLink.js';
+import {
+  beginTry,
+  closeLink,
+  connectGatt,
+  letGo,
+  linkDropped,
+  linkGood,
+  untilLinkEnds,
+  whenLetGo,
+} from './heldLink.js';
 import type {
   ShimmerTransport,
   ShimmerTransportKind,
@@ -213,11 +222,14 @@ export class WebBluetoothTransport implements ShimmerTransport {
    * Choose the device if there is none yet, connect to it and subscribe.
    *
    * A connection that drops before its service is found fails at once. In
-   * Chrome on Windows it is then let go of, which takes about 5 s, and the next
-   * `connect()` to the same device, through any transport, waits for that: see
-   * `heldLink.ts`. A service still not found after 45 s fails the connection
-   * too, and is let go of in the same way. After a link that was up drops, that
-   * is 3 s for a connection that Windows looks to be holding.
+   * Chrome on Windows it is then let go of, and the next `connect()` to the same
+   * device, through any transport, waits for the link to end: about 3 s, or up to
+   * a minute with a paired device that another program has open. It gives up
+   * after 75 s. See `heldLink.ts`. A service still not found after 45 s fails the
+   * connection too, and is let go of in the same way. After a link that was up
+   * drops, that is 3 s for a connection that Windows looks to be holding.
+   * There, a `connect()` soon after {@link disconnect} waits in the same way for
+   * the link that was closed to end, and lets go of one still up after 4 s.
    * {@link disconnect} ends a `connect()` that is running.
    */
   async connect(): Promise<void> {
@@ -243,6 +255,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
     const isLatestTry = beginTry(device);
     this._linkGivenUp = false;
     this._service = null;
+    // Before listening for drops: the end of that link is no drop of this one.
+    await untilLinkEnds(device, isLatestTry, opening.whenEnded);
 
     // Register the link-drop listener before connecting so an immediate drop is
     // never missed.
@@ -258,7 +272,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
     });
     if (opening.ended) {
       // Connected after disconnect(), which had no link to close.
-      if (isLatestTry()) server.disconnect();
+      if (isLatestTry()) closeLink(device);
       return opening.whenEnded;
     }
     this._server = server;
@@ -408,7 +422,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._device) {
         this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       }
-      if (!this._linkGivenUp && this._device?.gatt?.connected) this._device.gatt.disconnect();
+      if (!this._linkGivenUp && this._device) closeLink(this._device);
     } finally {
       this._server = null;
       this._service = null;

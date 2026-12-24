@@ -59,7 +59,7 @@ afterEach(() => {
 
 describe('VerisenseBleDevice.connectWithRetry() after a drop as the connection opens', () => {
   it('connects on the next try, and a host is told only of the connection', async () => {
-    const { device, calls } = verisense();
+    const { device, calls } = verisense({ connectMs: 100 });
     const v = new VerisenseBleDevice({ debug: false });
     const told: string[] = [];
     v.on('connected', () => told.push('connected'));
@@ -72,7 +72,10 @@ describe('VerisenseBleDevice.connectWithRetry() after a drop as the connection o
     await pass(8000);
 
     expect(connect()).toBe('done');
-    expect(calls).toEqual(['connect', 'connect', 'disconnect', 'connect', 'found']);
+    expect(calls).toEqual([
+      ...['connect', 'connect', 'disconnect'],
+      ...['connect', 'watch', 'connect', 'connect', 'found'],
+    ]);
     expect(told).toEqual(['connected']);
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onRetry.mock.calls[0][0]).toMatchObject({ attempt: 0, reason: 'gatt-disconnected' });
@@ -112,14 +115,14 @@ describe('VerisenseBleDevice.connectWithRetry() after a drop as the connection o
     await pass(300);
     expect(connect()).toMatch(/Connect cancelled/);
     await pass(10_000);
-    expect(calls).toEqual(['connect', 'connect', 'disconnect']);
+    expect(calls).toEqual(['connect', 'connect', 'disconnect', 'connect', 'watch', 'disconnect']);
   });
 });
 
 describe('VerisenseBleDevice.connectWithRetry() after a live link drops', () => {
   /** A console's use of it: a client per connection, the last one let go of on its drop. */
-  async function reconnect(held: boolean) {
-    const fake = verisense({ drops: 0, connectMs: 100, findMs: 500 });
+  async function reconnect(held: boolean, releaseMs?: number) {
+    const fake = verisense({ drops: 0, connectMs: 100, findMs: 500, releaseMs });
     const first = new VerisenseBleDevice({ debug: false });
     const connect = watch(first.connectWithRetry({ device: fake.device }));
     await pass(700);
@@ -136,17 +139,27 @@ describe('VerisenseBleDevice.connectWithRetry() after a live link drops', () => 
     void second.connectWithRetry({ device: fake.device, onRetry }).then(() => {
       took = Date.now() - began;
     });
-    await pass(60_000);
+    await pass(70_000);
     return { ...fake, told, onRetry, took };
   }
 
-  it('that Windows holds, connects in about 10 s', async () => {
+  it('that Windows holds, connects in about 8 s', async () => {
     const { took, onRetry, held } = await reconnect(true);
     expect(took).toBeGreaterThan(3000);
-    expect(took).toBeLessThan(10_000);
+    expect(took).toBeLessThan(8000);
     expect(held()).toBe(false);
     expect(onRetry.mock.calls.map(([info]) => info.reason)).toEqual(['gatt-disconnected']);
   });
+
+  it.each([5200, 19_900, 57_400])(
+    'that Windows holds for %i ms after it is let go of, connects within 5 s of its end',
+    async (releaseMs) => {
+      const { took, onRetry } = await reconnect(true, releaseMs);
+      expect(took).toBeGreaterThan(releaseMs);
+      expect(took).toBeLessThan(releaseMs + 5000);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('that Windows does not hold, connects at once', async () => {
     const { took, onRetry } = await reconnect(false);
@@ -160,6 +173,45 @@ describe('VerisenseBleDevice.connectWithRetry() after a live link drops', () => 
     drop();
     expect(told).toEqual(['first', 'second']);
   });
+});
+
+describe('VerisenseBleDevice after its own disconnect()', () => {
+  it('is not kept waiting where the sensor ends the link and Windows holds it', async () => {
+    const { device, drop } = verisense({ drops: 0, connectMs: 100, findMs: 500 });
+    const first = new VerisenseBleDevice({ debug: false });
+    watch(first.connectWithRetry({ device }));
+    await pass(700);
+    await first.disconnect();
+    drop({ held: true });
+    const onRetry = vi.fn();
+    const second = new VerisenseBleDevice({ debug: false });
+    const again = watch(second.connectWithRetry({ device, onRetry }));
+    await pass(9000);
+    expect(again()).toBe('done');
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it.each([3100, 54_100])(
+    'connects without a retry once Windows has ended the link, %i ms later',
+    async (releaseMs) => {
+      const { device } = verisense({ drops: 0, connectMs: 100, findMs: 500, releaseMs });
+      const first = new VerisenseBleDevice({ debug: false });
+      const connect = watch(first.connectWithRetry({ device }));
+      await pass(700);
+      expect(connect()).toBe('done');
+      void first.disconnect();
+      await pass(100);
+
+      const onRetry = vi.fn();
+      const second = new VerisenseBleDevice({ debug: false });
+      const again = watch(second.connectWithRetry({ device, onRetry }));
+      await pass(releaseMs - 200);
+      expect(again()).toBeNull();
+      await pass(1000);
+      expect(again()).toBe('done');
+      expect(onRetry).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('the DFU helpers after a drop as the connection opens', () => {
@@ -179,21 +231,65 @@ describe('the DFU helpers after a drop as the connection opens', () => {
     update: (device) => gattConnect(device),
   });
   const image = { initData: new ArrayBuffer(4), imageData: new ArrayBuffer(8) };
+  const letGoThenFound = [
+    ...['connect', 'connect', 'disconnect'],
+    ...['connect', 'watch', 'connect', 'found'],
+  ];
 
   it('setVerisenseDfuModeWithRetry() enters DFU mode on the next try', async () => {
-    const { device, calls } = fakeChromeOnWindows();
+    const { device, calls } = fakeChromeOnWindows({ connectMs: 100 });
     const enter = watch(setVerisenseDfuModeWithRetry(library(), device));
     await pass(8000);
     expect(enter()).toBe('done');
-    expect(calls).toEqual(['connect', 'connect', 'disconnect', 'connect', 'found']);
+    expect(calls).toEqual(letGoThenFound);
   });
 
   it('updateVerisenseDfuImageWithRetry() sends the image on the next try', async () => {
-    const { device, calls } = fakeChromeOnWindows();
+    const { device, calls } = fakeChromeOnWindows({ connectMs: 100 });
     const update = watch(updateVerisenseDfuImageWithRetry(library(), device, image));
     await pass(8000);
     expect(update()).toBe('done');
-    expect(calls).toEqual(['connect', 'connect', 'disconnect', 'connect', 'found']);
+    expect(calls).toEqual(letGoThenFound);
+  });
+
+  it("both wait for a paired device's link to end, however long that takes", async () => {
+    for (const run of [
+      (d: BluetoothDevice) => setVerisenseDfuModeWithRetry(library(), d),
+      (d: BluetoothDevice) => updateVerisenseDfuImageWithRetry(library(), d, image),
+    ]) {
+      const { device, calls } = fakeChromeOnWindows({ connectMs: 100, releaseMs: 57_000 });
+      const done = watch(run(device));
+      await pass(57_000);
+      expect(done()).toBeNull();
+      await pass(3000);
+      expect(done()).toBe('done');
+      expect(calls).toEqual(letGoThenFound);
+    }
+  });
+
+  it('a failure on a live link closes it, and the retry waits for its end', async () => {
+    const { device, calls } = fakeChromeOnWindows({ drops: 0, connectMs: 100, releaseMs: 3100 });
+    const dfu = library();
+    const { setDfuMode } = dfu;
+    dfu.setDfuMode = async (d) => {
+      dfu.setDfuMode = setDfuMode;
+      await gattConnect(d);
+      throw new Error('GATT operation failed for unknown reason.');
+    };
+    const enter = watch(setVerisenseDfuModeWithRetry(dfu, device));
+    await pass(3100);
+    expect(enter()).toBeNull();
+    await pass(1000);
+    expect(enter()).toBe('done');
+    expect(calls).toEqual([
+      'connect',
+      'found',
+      'disconnect',
+      'connect',
+      'watch',
+      'connect',
+      'found',
+    ]);
   });
 
   it('elsewhere the drop is tried again, with nothing to let go of', async () => {

@@ -78,6 +78,7 @@ import { SensorMLX90632 } from './sensors/SensorMLX90632.js';
 import { isVerisenseSecondGenerationHardware } from './hardwareModels.js';
 import { VERISENSE_DEFAULT_CALIBRATION_WARNING } from './calibrationDefaults.js';
 import { toArrayBuffer } from '../../core/arrayBuffer.js';
+import { closeLink } from '../../core/transport/heldLink.js';
 import { WebBluetoothTransport } from '../../core/transport/WebBluetoothTransport.js';
 import { WebSerialTransport } from '../../core/transport/WebSerialTransport.js';
 import type { ShimmerTransport, Unsubscribe } from '../../core/transport/types.js';
@@ -1421,14 +1422,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       const didDisconnect = await disconnected;
       if (!didDisconnect && disconnectAfterCommand && this.device?.gatt?.connected) {
         try {
-          this.device.gatt.disconnect();
+          closeLink(this.device);
         } catch {
           /* ignore */
         }
       }
     } else if (disconnectAfterCommand && this.device?.gatt?.connected) {
       try {
-        this.device.gatt.disconnect();
+        closeLink(this.device);
       } catch {
         /* ignore */
       }

@@ -832,18 +832,27 @@ client.onDisconnect = () => {
 - **A BLE connection can drop as it opens,** when the sensor misses the start
   of it. `connect()` then rejects at once. In Chrome on Windows, Windows holds
   on to the link after such a drop, and every later try would hang, so the SDK
-  lets go of it first: the next `connect()` to that device waits up to about
-  7 s before it begins (DEV-1844). Nothing needs calling for this, and the
-  30 s deadline leaves room for it.
+  lets go of it first, and the next `connect()` to that device waits for the
+  link to end before it begins (DEV-1844). Nothing needs calling for this.
 - **Windows sometimes holds a link that had been up as well.** The next
   `connect()` in Chrome then rejects after 3 s, with "services were not found
-  within 3 s", and the one after it waits about 5 s before it begins
-  (DEV-1848). Any other connection has 45 s to find its services. Start a
-  reconnect of your own at least 0.2 s after the drop, as the 1 s wait below
-  does: sooner, the SDK cannot tell such a link from any other. On a sensor
-  paired with a passkey, Windows can keep the link longer than the SDK waits,
-  and the reconnect then takes up to about a minute, over more than one try
-  (DEV-1878).
+  within 3 s", and the one after it waits for the link to end (DEV-1848). Any
+  other connection has 45 s to find its services. Start a reconnect of your own
+  at least 0.2 s after the drop, as the 1 s wait below does: sooner, the SDK
+  cannot tell such a link from any other.
+- **That wait is usually about 3 s, and can be close to a minute on a paired
+  sensor.** Windows ends the link about 3 s after the last program on the
+  computer closes the sensor. A program that opens every paired device can keep
+  it for longer: up to 58 s on the PC this was measured on, though never an
+  unpaired sensor. A page cannot hurry that. The SDK connects as soon as the
+  link ends, and gives up after 75 s (DEV-1878). A try that reaches the 30 s
+  deadline first loses nothing, because the next one goes on waiting. If your
+  sensors are often slow to come back, look for such a program on the PC.
+- **A `connect()` soon after your own `disconnect()` waits in the same way.**
+  Windows can keep the link you closed for as long, or open it again after the
+  sensor has ended it. A connection made meanwhile would fail when that link
+  ends. One that is still up after 4 s is let go of as well, because Windows may
+  be holding it.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.
@@ -940,7 +949,7 @@ src/
     transport/                  ← pluggable byte-pipe layer
       types.ts                  ← ShimmerTransport interface + capabilities
       WebBluetoothTransport.ts  ← Web Bluetooth GATT transport (default web)
-      heldLink.ts               ← lets go of a BLE link Windows holds after a drop
+      heldLink.ts               ← lets go of a BLE link Windows holds after a drop, and waits for its end
       WebSerialTransport.ts     ← Web Serial (USB) transport
       LoopbackTransport.ts      ← in-memory transport for tests
   devices/

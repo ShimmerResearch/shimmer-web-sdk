@@ -13,35 +13,44 @@
  * - `gatt.disconnect()` does nothing, because the page is not "connected".
  *
  * So every later try hangs. The cure is to connect, which makes the page
- * "connected", hold that for a moment, then disconnect, and give Windows time
- * to let go.
+ * "connected", hold that for a moment, then disconnect, and wait for the link to
+ * end. See {@link letGo} and {@link untilLinkEnds}.
  *
  * A link that had been up can be held in the same way when it drops, but mostly
  * is not, and letting go costs over 5 s. So the next connection says which it
  * is: one that is there at once is Windows' own, and its services are given a
  * short time to be found before it is let go of. See {@link connectGatt}.
  *
+ * A good link that the page closes stays up in Windows for as long as one that
+ * was let go of, and a connection made meanwhile joins it and is refused when it
+ * ends. So that is waited for too. See {@link closeLink}. A Verisense ends the link
+ * itself when the client disconnects, and Windows can open it again then too: in 21 of
+ * 135 cycles on the SR68-10 below, and in 3 of 26 on the SR61-6. Four of those were
+ * still up 45 s later or more, and ended 2 to 7 s after they were let go of.
+ *
  * Kept by device rather than by transport, because a client makes a new
  * transport for each try, and the DFU helpers have none.
  *
- * Measured on 2026-12-22 in Chrome 159 on Windows 11, with an SR61-6 asked over
- * USB to end the link as Chrome connected, and the radio traced. Windows let go
- * in 10 of 10, and the next try connected in 5 of 5. Without the cure it was
- * still pending after 45 s.
+ * Why the lookup never settles: Chrome looks for services only on a handle of
+ * its own, taken by `gatt.connect()`. It takes none while it believes the device
+ * is connected, and it believes so from the moment Windows opens the link again.
+ * `gatt.disconnect()` closes the handle but not the belief, which lasts until the
+ * radio link ends (Chromium's `BluetoothDeviceWinrt::IsGattConnected`; seen in
+ * the log of Chrome 159, DEV-1878).
  *
- * Its live link was then dropped 80 times. Windows held it 11 times, and it was
- * let go of each time: back in 11.5 to 12.5 s, or 17.4 s once where the next
- * connection dropped as it opened. The others took 3.4 to 4.4 s, or 9.5 s where
- * that happened. No good link was cut short.
+ * How long that takes is up to every program on the computer that has the device
+ * open. With none, Windows ended the link 3.1 s after Chrome let go. A paired
+ * device was kept for up to 58 s, and with no browser running too. Each of those
+ * slow releases came 3 s after another program, which looks to open every paired
+ * device whose link comes up, closed a batch of handles. A page cannot hurry
+ * that, but it can hear the link end, and connect then. The fixed wait before
+ * this, 5 s, was too short for that device and too long for any other.
  *
- * Checked again on 2026-12-23 with a Shimmer3R, with drops while streaming, and
- * through the DFU helpers, both to the application and to the bootloader. Every
- * device was back within 17 s.
- *
- * Not so with a device paired with a passkey (DEV-1878). Windows ended an
- * unpaired SR61-6's link 3.1 s after Chrome let go. It kept a paired SR68-10's
- * for 3 s, about 11 s or over 40 s, so {@link LET_GO_MS} was often too short. The
- * next connection then joined the same link, and could wait 45 s on it.
+ * Measured in Chrome 159 on Windows 11, with the radio traced, on an SR61-6 that
+ * is not paired, an SR68-10 paired with a passkey, and a Shimmer3R (DEV-1844,
+ * DEV-1848, DEV-1847, DEV-1878). With the wait for the link's end, on the first two:
+ * 21 of 21 links let go of were followed by a good one, 20 of them within 1.5 s of
+ * the end. For the other, Windows did not ask the radio for a connection for 39 s.
  *
  * HARDWARE-VERIFY: not exercised with a device carried out of range. Not seen,
  * and not looked for, on another platform.
@@ -49,10 +58,23 @@
  * Package-internal: not exported from the package.
  */
 
-/** How long Windows is given to let the link go once Chrome has. With a device
- * that isn't paired it took 3.0 to 3.5 s, each time it was timed. With a paired
- * one it can take far longer (DEV-1878). */
-const LET_GO_MS = 5000;
+/** How long a link that Chrome has let go of may take to end. The longest
+ * measured was 58 s, on a paired device that another program had open. */
+const LINK_END_LIMIT_MS = 75000;
+
+/** Between the end of that link and the next connection, so that links which end
+ * as soon as they open are not asked for without a pause. */
+const LINK_ENDED_PAUSE_MS = 50;
+
+/** How long a link that the page closed may stay up before it is let go of. One that
+ * Windows holds needs that. One that is ending does so 3.0 to 3.4 s after it was
+ * closed, or later if another program has the device open, and is none the worse. */
+const STILL_UP_MS = 4000;
+
+/** The same for a connection that was not there at once. It can be a new link, on
+ * which someone is typing a passkey: they have as long as on any other. One on a held
+ * link took 196 ms once, and waits this long too. */
+const NEW_LINK_MS = 45000;
 
 /** How long the connection made to let go may take, its hold included. Where
  * Windows holds the link it is there at once. */
@@ -66,10 +88,11 @@ const HOLD_MS = 500;
 /** How many connections are made to let go: such a one can drop too. */
 const LET_GO_TRIES = 3;
 
-/** A connection made in less than this was up already. After a drop, a held one
- * took 0 to 2 ms, 14 times, and one that Chrome had to open took 77 ms or more,
- * 123 times. Within about 0.2 s of the drop, a held one can still be coming up,
- * and is not told apart: `startAutoReconnect` waits longer than that. */
+/** A connection made in less than this was up already. After a drop, one on a
+ * link that Windows had opened took 0 to 21 ms, 51 times, and one that Chrome had
+ * to open took 57 ms or more, 190 times, but for two of 23 and 29 ms. Within about
+ * 0.2 s of the drop, a held one can still be coming up, and is not told apart:
+ * `startAutoReconnect` waits longer than that. */
 const AT_ONCE_MS = 30;
 
 interface DeviceLink {
@@ -78,13 +101,17 @@ interface DeviceLink {
   lettingGo: Promise<void> | null;
   /** A link that was up dropped, and none has been made good since. */
   dropped: boolean;
+  /** Chrome has let go of a link, or closed a good one, and is not known to have
+   * opened one since. */
+  ending: 'let go' | 'closed' | null;
 }
 
 const links = new WeakMap<BluetoothDevice, DeviceLink>();
 
 function linkOf(device: BluetoothDevice): DeviceLink {
   let link = links.get(device);
-  if (!link) links.set(device, (link = { tries: 0, lettingGo: null, dropped: false }));
+  if (!link)
+    links.set(device, (link = { tries: 0, lettingGo: null, dropped: false, ending: null }));
   return link;
 }
 
@@ -98,7 +125,10 @@ function onWindows(): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Resolves once nothing is being let go of on `device`: at once if nothing is. */
+/**
+ * Resolves once nothing is being let go of on `device`: at once if nothing is.
+ * The link can still be up then: see {@link untilLinkEnds}.
+ */
 export function whenLetGo(device: BluetoothDevice): Promise<void> {
   return links.get(device)?.lettingGo ?? Promise.resolve();
 }
@@ -121,7 +151,112 @@ export function linkDropped(device: BluetoothDevice): void {
 
 /** Say that the services of a new connection to `device` were found. */
 export function linkGood(device: BluetoothDevice): void {
-  linkOf(device).dropped = false;
+  const link = linkOf(device);
+  link.dropped = false;
+  link.ending = null;
+}
+
+/**
+ * Close the page's link to `device`, if it is up. On Windows the link itself stays
+ * up for about 3 s, or longer, as one that was let go of does, so the next
+ * connection waits for its end: see {@link untilLinkEnds}.
+ */
+export function closeLink(device: BluetoothDevice, ending: DeviceLink['ending'] = 'closed'): void {
+  const gatt = device.gatt;
+  if (!gatt?.connected) return;
+  if (onWindows()) linkOf(device).ending = ending;
+  gatt.disconnect();
+}
+
+/**
+ * Where a link to `device` was let go of or closed, wait for Windows to end it.
+ * For a try that has begun, before it connects. Resolves at once if there was
+ * none, and otherwise with the page connected, on a link that can be used.
+ *
+ * Until the link ends, a `gatt.connect()` is there at once and good for one
+ * thing: a lookup on it fails when the link ends. It keeps nothing open, because
+ * Chrome takes no handle for it.
+ *
+ * A link that Windows holds does not end by itself, and looks the same. So one that
+ * the page closed, and that is still up after {@link STILL_UP_MS}, is let go of.
+ *
+ * @param isLatestTry what {@link beginTry} returned
+ * @param cancelled rejects if the try is given up on
+ */
+export async function untilLinkEnds(
+  device: BluetoothDevice,
+  isLatestTry: () => boolean,
+  cancelled?: Promise<never>,
+): Promise<void> {
+  const link = linkOf(device);
+  const gatt = device.gatt;
+  if (!link.ending || !gatt) return;
+  // From when the page is connected: a device out of reach can take any time to get there.
+  let until = 0;
+  // Whether the page has only just closed its side, so that how long the next
+  // connection takes says nothing: one on the last link then took 4 to 430 ms, and
+  // over AT_ONCE_MS in 5 of 10.
+  let justClosed = true;
+  let refused = false;
+  for (;;) {
+    const asked = Date.now();
+    try {
+      await gatt.connect();
+    } catch (e) {
+      // The last link has ended, and the device missed the start of the new one before
+      // Chrome could say it was connected. That was over in 0.3 s, and Windows did not
+      // open it again, 3 times of 3. So once is no reason to fail.
+      if (refused || !isLatestTry()) throw e;
+      refused = true;
+      justClosed = false;
+      await sleep(LINK_ENDED_PAUSE_MS);
+      continue;
+    }
+    const opened = Date.now() - asked >= AT_ONCE_MS;
+    // The last link has ended, and Chrome had to open this one.
+    if (opened && !justClosed) break;
+    until ||= Date.now() + LINK_END_LIMIT_MS;
+    let wait = until - Date.now();
+    if (link.ending === 'closed') wait = Math.min(wait, opened ? NEW_LINK_MS : STILL_UP_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), wait);
+    });
+    const settled = () => true;
+    const looked = gatt.getPrimaryServices().then(settled, settled);
+    let answered: boolean;
+    try {
+      answered = await Promise.race([looked, timeout, ...(cancelled ? [cancelled] : [])]);
+    } catch (e) {
+      if (isLatestTry()) closeLink(device, link.ending);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!isLatestTry()) throw new Error('A later connection to the device has taken over');
+    if (!answered) {
+      closeLink(device, 'let go');
+      if (Date.now() >= until) {
+        throw new Error(
+          `The device's services were not found within ${LINK_END_LIMIT_MS / 1000} s: ` +
+            'the computer still holds the last connection',
+        );
+      }
+      justClosed = true;
+      await sleep(LINK_ENDED_PAUSE_MS);
+      continue;
+    }
+    // The services were found, so the link is good after all.
+    if (gatt.connected) break;
+    justClosed = false;
+    await sleep(LINK_ENDED_PAUSE_MS);
+    if (opened) {
+      // Or this was a new link, and it dropped as it opened. Windows can hold that.
+      link.dropped = true;
+      break;
+    }
+  }
+  link.ending = null;
 }
 
 /**
@@ -143,8 +278,9 @@ export async function connectGatt(
 /**
  * Close a connection whose services were not found, whether it dropped or is
  * still up, and on Windows have it let go of. Not waited for by the try that
- * failed: the next one waits, with {@link whenLetGo}. It runs with no other try
- * to come as well, because a device that is held cannot be found again.
+ * failed: the next one waits, with {@link whenLetGo} and {@link untilLinkEnds}. It
+ * runs with no other try to come as well, because a device that is held cannot be
+ * found again.
  *
  * Not for a link that the host itself closed.
  */
@@ -155,7 +291,7 @@ export function letGo(device: BluetoothDevice): void {
   link.dropped = false;
   if (!gatt) return;
   if (!onWindows()) {
-    if (gatt.connected) gatt.disconnect();
+    closeLink(device);
     return;
   }
   link.lettingGo ??= (async () => {
@@ -166,10 +302,9 @@ export function letGo(device: BluetoothDevice): void {
         await gatt.connect();
         await sleep(HOLD_MS);
       }
-      if (gatt.connected && link.tries === tries) gatt.disconnect();
+      if (link.tries === tries) closeLink(device, 'let go');
     })().catch(() => {});
     await Promise.race([closed, sleep(LET_GO_CONNECT_MS)]);
-    await sleep(LET_GO_MS);
     link.lettingGo = null;
   })();
 }
