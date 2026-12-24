@@ -669,23 +669,21 @@ describe('a good BLE link that the page closes itself, in Chrome on Windows', ()
     expect(calls).not.toContain('disconnect');
   });
 
-  it('and that has ended, leaves that time to one that is quick to open too, after a while', async () => {
-    const { device, transport, settings, calls } = await up();
+  it('and that Windows still holds minutes later, is let go of after 4 s', async () => {
+    const { device, transport, drop } = await up();
     await transport.disconnect();
-    // Longer than Windows has been seen to keep the last link, so this is not that one.
-    await pass(75_000);
-    Object.assign(settings, { connectMs: 20, findMs: 44_999 });
-    calls.length = 0;
+    drop({ held: true });
+    await pass(200_000);
     const next = watch(transportTo(device).connect());
-    await pass(20 + 44_999);
+    await pass(4000 + WINDOWS_RELEASE_MS + REOPEN_MS - 1);
+    expect(next()).toBeNull();
+    await pass(1);
     expect(next()).toBe('connected');
-    expect(calls).not.toContain('disconnect');
   });
 
   it('and that has ended, cuts a new one that is quick to open short no more than once', async () => {
     const { device, transport, settings, calls } = await up();
     await transport.disconnect();
-    // Soon enough for this to be the last link still.
     await pass(60_000);
     Object.assign(settings, { connectMs: 20, findMs: 44_999 });
     calls.length = 0;

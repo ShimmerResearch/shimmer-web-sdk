@@ -5,7 +5,8 @@
  * A device can miss the start of a connection, which then drops within about
  * 100 ms (HCI reason 0x3E). In Chrome on Windows, Windows opens the link again
  * by itself a few milliseconds later, and holds it for about half a minute, or
- * longer while the page waits on it.
+ * longer while the page waits on it. One was still held after 130 s that the page
+ * had not asked for.
  * The page has been told that the device is disconnected, so from then on:
  *
  * - `gatt.connect()` resolves at once, on the link Windows holds;
@@ -70,8 +71,8 @@ const LINK_ENDED_PAUSE_MS = 50;
 /** How long a link that the page closed may stay up before it is let go of. One that
  * Windows holds needs that. One that is ending does so 3.0 to 3.4 s after it was
  * closed, or later if another program has the device open, and is none the worse.
- * Only once in a try, and for {@link LINK_END_LIMIT_MS} after it was closed: another
- * link there at once is taken for a new one, quick to open. */
+ * Only once in a try, whenever that is: a new link is seldom there at once (1 of 590
+ * on the bench), and then has {@link NEW_LINK_MS} the next time. */
 const STILL_UP_MS = 4000;
 
 /** The same for a connection that was not there at once. It can be a new link, on
@@ -108,8 +109,6 @@ interface DeviceLink {
   /** Chrome has let go of a link, or closed a good one, and is not known to have
    * opened one since. */
   ending: 'let go' | 'closed' | null;
-  /** When that was. */
-  endingSince: number;
 }
 
 const links = new WeakMap<BluetoothDevice, DeviceLink>();
@@ -117,7 +116,7 @@ const links = new WeakMap<BluetoothDevice, DeviceLink>();
 function linkOf(device: BluetoothDevice): DeviceLink {
   let link = links.get(device);
   if (!link) {
-    link = { tries: 0, lettingGo: null, dropped: false, ending: null, endingSince: 0 };
+    link = { tries: 0, lettingGo: null, dropped: false, ending: null };
     links.set(device, link);
   }
   return link;
@@ -172,13 +171,8 @@ export function linkGood(device: BluetoothDevice): void {
 export function closeLink(device: BluetoothDevice, ending: DeviceLink['ending'] = 'closed'): void {
   const gatt = device.gatt;
   if (!gatt?.connected) return;
-  if (onWindows()) setEnding(linkOf(device), ending);
+  if (onWindows()) linkOf(device).ending = ending;
   gatt.disconnect();
-}
-
-function setEnding(link: DeviceLink, ending: DeviceLink['ending']): void {
-  link.ending = ending;
-  link.endingSince = Date.now();
 }
 
 /**
@@ -234,9 +228,8 @@ export async function untilLinkEnds(
     if (now - asked >= AT_ONCE_MS) {
       wait = link.ending === 'closed' ? NEW_LINK_MS : Math.max(wait, NEW_LINK_MS);
     } else if (link.ending === 'closed') {
-      const maybeHeld: boolean = !cutShort && now - link.endingSince < LINK_END_LIMIT_MS;
-      wait = maybeHeld ? STILL_UP_MS : NEW_LINK_MS;
-      cutShort ||= maybeHeld;
+      wait = cutShort ? NEW_LINK_MS : STILL_UP_MS;
+      cutShort = true;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<boolean>((resolve) => {
@@ -256,7 +249,7 @@ export async function untilLinkEnds(
     if (answered && gatt.connected) break;
     // Lost: the next link there at once can be one that Windows opened by itself and
     // holds, or still the last one, which is none the worse for being let go of again.
-    if (answered) setEnding(link, 'closed');
+    if (answered) link.ending = 'closed';
     else closeLink(device, 'let go');
     if (Date.now() >= until) {
       throw new Error(
