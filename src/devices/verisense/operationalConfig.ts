@@ -7,7 +7,7 @@ import {
   type VerisenseHardwareRevisionSource,
   type VerisenseHardwareSensorSupport,
 } from './hardwareModels.js';
-import { verisensePpgFwControlActive } from './hubPpg.js';
+import { verisenseHubPpgChannels, verisensePpgFwControlActive } from './hubPpg.js';
 
 export type VerisenseOperationalFieldKind =
   'bit' | 'u8' | 'u16' | 'u32' | 'inactiveResume' | 'inactiveMinutes';
@@ -769,7 +769,7 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
     // firmware before VERISENSE_LSM6DSV_OP_MODES_MIN_FW, run high-performance.
     key: 'LSM6DSV_OP_MODE_XL',
     label: 'LSM6DSV Accel Mode',
-    desc: 'Accel operating mode. Low-power modes average 2, 4 or 8 samples and have only 1.875, 15, 30, 60, 120 and 240 Hz. Firmware without DEV-1638 ignores this and runs high-performance.',
+    desc: 'Accel operating mode. Low-power modes average 2, 4 or 8 samples and have only 1.875, 15, 30, 60, 120 and 240 Hz. Firmware before 2.02.000 ignores this and runs high-performance.',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_0,
     shift: 6,
@@ -854,7 +854,7 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
     // DEV-1638. Byte 20 bit 2 was unused and 0.
     key: 'LSM6DSV_OP_MODE_G',
     label: 'LSM6DSV Gyro Mode',
-    desc: 'Gyro operating mode. Low-power has 7.5 to 240 Hz only. Firmware without DEV-1638 ignores this and runs high-performance.',
+    desc: 'Gyro operating mode. Low-power has 7.5 to 240 Hz only. Firmware before 2.02.000 ignores this and runs high-performance.',
     kind: 'bit',
     index: OP_IDX.LSM6DSV_CFG_2,
     shift: 2,
@@ -1532,17 +1532,18 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'ALGO_REPORT_MODE',
     label: 'Algo Report Mode',
-    // 0 is not a sensorhub_report_mode_t: the firmware hands it to the hub as
-    // algorithm mode 0, which runs nothing, and the hub then sends no samples
-    // at all - no algorithm output and no raw PPG (DEV-1610). A blank config
-    // holds 0, so it is listed rather than shown as an unknown value.
-    desc: 'Sensor-hub report mode. Off (0) means the hub sends no samples: no heart rate and no PPG.',
+    // 0 is not a sensorhub_report_mode_t: firmware before 2.02.000 hands it to
+    // the hub as algorithm mode 0, which runs nothing, and the hub then sends no
+    // samples at all - no algorithm output and no raw PPG. From 2.02.000 the
+    // firmware sends Basic instead (DEV-1610). A blank config holds 0, so it is
+    // listed rather than shown as an unknown value.
+    desc: 'Sensor-hub report mode. On firmware before 2.02.000, Off (0) means the hub sends no samples: no heart rate and no PPG. From 2.02.000 it runs as Basic.',
     kind: 'bit',
     index: OP_IDX.ALGO_REPORT_MODE_RATE,
     shift: 0,
     width: 2,
     options: [
-      [0, 'Off (no samples)'],
+      [0, 'Off (no samples; Basic from firmware 2.02.000)'],
       [1, 'Basic'],
       [2, 'Extended'],
     ],
@@ -1559,7 +1560,7 @@ export const VERISENSE_OPERATIONAL_FIELD_SCHEMA = [
   {
     key: 'ALGO_AEC_ENABLE',
     label: 'Algo Auto Exposure Control (AEC)',
-    desc: 'Enable the WHRM/SpO2 automatic exposure control (AEC) loop for the optical PPG AFE. Not related to ECG.',
+    desc: 'Enable the WHRM/SpO2 automatic exposure control (AEC) loop for the optical PPG AFE. Not related to ECG. From firmware 2.02.000 it is on whenever green, IR or red PPG is recorded, whatever this says.',
     kind: 'bit',
     index: OP_IDX.ALGO_CONTROL,
     shift: 0,
@@ -2494,20 +2495,24 @@ export const VERISENSE_PPG_ENABLE_KEYS: readonly string[] = [
 
 /**
  * The first firmware on which a Pulse+ with the MAX32674C algorithm hub
- * (SR68-9 and later) streams raw PPG without the hub's algorithm running.
- * `null` while no release carries the fix (DEV-1610): until then every
- * firmware needs it.
+ * (SR68-9 and later) streams raw PPG without Algorithm Hub (`ALGO_HUB_EN`)
+ * enabled: verisense-firmware 2.02.000 (DEV-1610, its PR #730).
  *
- * On those boards the MAX86176 is wired to the hub, and up to v2.01.005 the hub
+ * On those boards the MAX86176 is wired to the hub, and up to v2.01.006 the hub
  * measures nothing unless its algorithm runs: a PPG channel enabled on its own,
  * or with the algorithm in report mode 0, streams no samples at all.
  *
- * The fix runs the hub's algorithm for every PPG start, never hands the hub
- * report mode 0, and turns AEC on whenever PPG runs. So on that firmware PPG
- * needs no Algorithm Hub tick, and report mode 0 or AEC off with PPG on no
- * longer leave the hub silent or saturated ({@link checkVerisenseAlgorithmHubConfig}).
+ * From 2.02.000 the firmware runs the hub's algorithm for every PPG start, never
+ * hands the hub report mode 0, and turns AEC on whenever green, IR or red PPG
+ * runs. So PPG needs no Algorithm Hub tick there, and report mode 0 or AEC off
+ * with PPG on no longer leave the hub silent or saturated
+ * ({@link checkVerisenseAlgorithmHubConfig}).
  */
-export const VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW: VerisenseFirmwareVersion | null = null;
+export const VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW: VerisenseFirmwareVersion = {
+  major: 2,
+  minor: 2,
+  internal: 0,
+};
 
 /**
  * Whether raw PPG on this sensor needs the algorithm hub running
@@ -2519,8 +2524,9 @@ export const VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW: VerisenseFirmwareVersio
  * unknown version. False on every other board, and when the hardware is
  * unknown: a model that may have no hub is never given one.
  *
- * `fixedFrom` defaults to that constant; a test, or a host that knows of a
- * newer release, can pass another.
+ * `fixedFrom` defaults to that constant. A test, or a host whose sensor runs a
+ * build with the fix under another number, can pass a different one; `null`
+ * means no firmware has the fix.
  */
 export function verisensePpgNeedsAlgorithmHub(
   hardware: VerisenseHardwareRevisionSource | null | undefined,
@@ -2595,9 +2601,12 @@ export function checkVerisenseAlgorithmHubConfig(
   const fixedFrom =
     ctx.fixedFrom === undefined ? VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW : ctx.fixedFrom;
   // Firmware with the DEV-1610 fix: it never hands the hub report mode 0, and
-  // turns AEC on whenever PPG runs.
+  // turns AEC on whenever green, IR or red PPG runs. It ignores PPG_BLUE_EN on
+  // these boards (they have no blue LED), so blue alone leaves AEC as the config
+  // has it (hubProfileFor and algoHubStream_ppgChannelsForConfig).
   const fixedFirmware =
     !!fixedFrom && !!ctx.firmware && compareVerisenseFirmwareVersion(ctx.firmware, fixedFrom) >= 0;
+  const firmwareTurnsAecOn = fixedFirmware && verisenseHubPpgChannels(op).length > 0;
 
   // With PPG_FW_CONTROL in force (DEV-1624) the firmware runs the PPG itself
   // and the hub's algorithm is not needed.
@@ -2625,7 +2634,7 @@ export function checkVerisenseAlgorithmHubConfig(
   }
   // Run on an SR68-10 with v2.01.005 (DEV-1610, 29 Nov 2026): WHRM with AEC
   // off read 0xB7FFFF on every PPG sample, and the heart rate stuck at 60.0.
-  if (hubOn && !(fixedFirmware && ppgOn) && opFieldValue(op, 'ALGO_AEC_ENABLE') === 0) {
+  if (hubOn && !firmwareTurnsAecOn && opFieldValue(op, 'ALGO_AEC_ENABLE') === 0) {
     issues.push({
       code: 'algorithm-aec-off',
       message:
@@ -2639,11 +2648,19 @@ export function checkVerisenseAlgorithmHubConfig(
 /**
  * The first firmware that honours the LSM6DSV operating-mode fields
  * (`LSM6DSV_OP_MODE_XL`, `LSM6DSV_OP_MODE_G`) and runs a rate the selected mode
- * lacks at one it has (DEV-1638). `null` while no release carries it: until
- * then every firmware runs both sensors in high-performance mode, and passes
- * accel or gyro code 1 to the chip unchanged.
+ * lacks at one it has: verisense-firmware 2.02.000 (DEV-1638, its PR #741).
+ * Older firmware runs both sensors in high-performance mode, and passes accel or
+ * gyro code 1 to the chip unchanged.
+ *
+ * The decoder needs no such gate. The firmware corrects the rate codes before it
+ * saves a config, and again when it loads one saved by older firmware, so the
+ * codes it reports back are the rates that run.
  */
-export const VERISENSE_LSM6DSV_OP_MODES_MIN_FW: VerisenseFirmwareVersion | null = null;
+export const VERISENSE_LSM6DSV_OP_MODES_MIN_FW: VerisenseFirmwareVersion = {
+  major: 2,
+  minor: 2,
+  internal: 0,
+};
 
 /** `LSM6DSV_OP_MODE_XL` codes (operational-config byte 18 bits 7..6). */
 export const VERISENSE_LSM6DSV_OP_MODE_XL = Object.freeze({
@@ -2749,7 +2766,8 @@ export function checkVerisenseLsm6dsvConfig(
   ctx: {
     hardware?: VerisenseHardwareRevisionSource | null;
     firmware?: Partial<VerisenseFirmwareVersion> | null;
-    /** Defaults to {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}. */
+    /** Defaults to {@link VERISENSE_LSM6DSV_OP_MODES_MIN_FW}; `null` means no
+     * firmware honours the fields. */
     fixedFrom?: VerisenseFirmwareVersion | null;
   } = {},
 ): VerisenseLsm6dsvConfigIssue[] {

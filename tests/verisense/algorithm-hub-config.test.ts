@@ -16,8 +16,8 @@ import {
 } from '../../src/devices/verisense/operationalConfig.js';
 
 // DEV-1611: ticking Algorithm Hub must give a configuration that streams, and
-// a second-gen Pulse+ needs the algorithm running for PPG on today's firmware
-// (DEV-1610).
+// a second-gen Pulse+ needs the algorithm running for PPG on firmware before
+// 2.02.000 (DEV-1610, DEV-1785).
 
 const field = (key: string) =>
   VERISENSE_OPERATIONAL_FIELD_SCHEMA.find((f) => f.key === key) as VerisenseOperationalField;
@@ -59,6 +59,14 @@ function tick(op: Uint8Array, enableKey: string, on: boolean): void {
 const SR68_10 = { revHwMajor: 68, revHwMinor: 10, revHwInternal: 0 };
 const SR68_9 = { revHwMajor: 68, revHwMinor: 9, revHwInternal: 0 };
 const V2_01_005 = { major: 2, minor: 1, internal: 5 };
+/** The last release without the DEV-1610 fix, and the first with it. */
+const V2_01_006 = { major: 2, minor: 1, internal: 6 };
+const V2_02_000 = { major: 2, minor: 2, internal: 0 };
+const LATER = [
+  { major: 2, minor: 2, internal: 1 },
+  { major: 2, minor: 10, internal: 0 },
+  { major: 3, minor: 0, internal: 0 },
+];
 
 describe('ticking Algorithm Hub (DEV-1611)', () => {
   it('on a blank config gives WHRM, report mode Basic and AEC on', () => {
@@ -117,26 +125,31 @@ describe('ticking Algorithm Hub (DEV-1611)', () => {
 });
 
 describe('verisensePpgNeedsAlgorithmHub', () => {
-  it('is true on SR68-9 and SR68-10 up to v2.01.005, and with the version unknown', () => {
+  it('is true on SR68-9 and SR68-10 up to v2.01.006, and with the version unknown', () => {
     expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_01_005)).toBe(true);
     expect(verisensePpgNeedsAlgorithmHub(SR68_9, V2_01_005)).toBe(true);
     expect(verisensePpgNeedsAlgorithmHub(SR68_10, { major: 2, minor: 0, internal: 9 })).toBe(true);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_01_006)).toBe(true);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_9, V2_01_006)).toBe(true);
     expect(verisensePpgNeedsAlgorithmHub(SR68_10, null)).toBe(true);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, undefined)).toBe(true);
   });
 
-  it('holds for every version while no release has the fix', () => {
-    expect(VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW).toBeNull();
-    expect(verisensePpgNeedsAlgorithmHub(SR68_10, { major: 9, minor: 9, internal: 9 })).toBe(true);
+  it('is false from 2.02.000, the first release with the fix (DEV-1785)', () => {
+    expect(VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW).toEqual(V2_02_000);
+    for (const fw of [V2_02_000, ...LATER]) {
+      expect(verisensePpgNeedsAlgorithmHub(SR68_10, fw), JSON.stringify(fw)).toBe(false);
+      expect(verisensePpgNeedsAlgorithmHub(SR68_9, fw), JSON.stringify(fw)).toBe(false);
+    }
   });
 
-  it('follows the firmware version once a fixed release is named', () => {
-    const fixed = { major: 2, minor: 1, internal: 6 };
-    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_01_005, fixed)).toBe(true);
-    expect(verisensePpgNeedsAlgorithmHub(SR68_10, fixed, fixed)).toBe(false);
-    expect(verisensePpgNeedsAlgorithmHub(SR68_10, { major: 2, minor: 2, internal: 0 }, fixed)).toBe(
-      false,
-    );
-    expect(verisensePpgNeedsAlgorithmHub(SR68_10, null, fixed)).toBe(true);
+  it('follows another fixed version when the host names one', () => {
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_01_005, V2_01_006)).toBe(true);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_01_006, V2_01_006)).toBe(false);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_02_000, V2_01_006)).toBe(false);
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, null, V2_01_006)).toBe(true);
+    // null: no firmware has the fix.
+    expect(verisensePpgNeedsAlgorithmHub(SR68_10, V2_02_000, null)).toBe(true);
   });
 
   it('is false on boards without the hub, and when the hardware is unknown', () => {
@@ -168,25 +181,28 @@ describe('checkVerisenseAlgorithmHubConfig', () => {
   const codes = (op: Uint8Array, ctx: Parameters<typeof checkVerisenseAlgorithmHubConfig>[1]) =>
     checkVerisenseAlgorithmHubConfig(op, ctx).map((i) => i.code);
 
-  it('warns that PPG will be empty without the hub on SR68-10 v2.01.005', () => {
+  it('warns that PPG will be empty without the hub on SR68-10 up to v2.01.006', () => {
     for (const key of VERISENSE_PPG_ENABLE_KEYS) {
       const op = createBlankVerisenseOperationalConfig();
       setEnable(op, key, true);
-      const issues = checkVerisenseAlgorithmHubConfig(op, {
-        hardware: SR68_10,
-        firmware: V2_01_005,
-      });
-      expect(
-        issues.map((i) => i.code),
-        key,
-      ).toEqual(['ppg-without-algorithm-hub']);
-      expect(issues[0].message).toMatch(/PPG will be empty/);
+      for (const firmware of [V2_01_005, V2_01_006, null]) {
+        const issues = checkVerisenseAlgorithmHubConfig(op, { hardware: SR68_10, firmware });
+        expect(
+          issues.map((i) => i.code),
+          key,
+        ).toEqual(['ppg-without-algorithm-hub']);
+        expect(issues[0].message).toMatch(/PPG will be empty/);
+      }
     }
   });
 
   it('does not warn about PPG on a fixed firmware or a board without the hub', () => {
     const op = createBlankVerisenseOperationalConfig();
     setEnable(op, 'PPG_RED_EN', true);
+    for (const firmware of [V2_02_000, ...LATER]) {
+      expect(codes(op, { hardware: SR68_10, firmware }), JSON.stringify(firmware)).toEqual([]);
+      expect(codes(op, { hardware: SR68_9, firmware }), JSON.stringify(firmware)).toEqual([]);
+    }
     expect(codes(op, { hardware: { revHwMajor: 68, revHwMinor: 8, revHwInternal: 0 } })).toEqual(
       [],
     );
@@ -223,28 +239,51 @@ describe('checkVerisenseAlgorithmHubConfig', () => {
     );
   });
 
-  it('stays quiet about what a fixed firmware handles itself (DEV-1610)', () => {
-    const fixed = { major: 2, minor: 1, internal: 6 };
+  it('stays quiet about what 2.02.000 handles itself, and only from there (DEV-1610)', () => {
     const op = createBlankVerisenseOperationalConfig();
     setEnable(op, 'PPG_GREEN_EN', true);
     setEnable(op, 'ALGO_HUB_EN', true);
     write(op, 'ALGO_OP_MODE', 1); // report mode 0, AEC off
-    // The fixed release: report mode 0 is never sent, AEC is on with PPG.
-    expect(codes(op, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([]);
-    // Before it, both still apply.
-    expect(codes(op, { hardware: SR68_10, firmware: V2_01_005, fixedFrom: fixed })).toEqual([
-      'algorithm-report-mode-off',
-      'algorithm-aec-off',
-    ]);
+    // From 2.02.000 report mode 0 is never sent, and AEC is on with PPG.
+    for (const firmware of [V2_02_000, ...LATER]) {
+      expect(codes(op, { hardware: SR68_10, firmware }), JSON.stringify(firmware)).toEqual([]);
+    }
+    // Before it, or with the version unknown, both still apply.
+    for (const firmware of [V2_01_005, V2_01_006, null]) {
+      expect(codes(op, { hardware: SR68_10, firmware })).toEqual([
+        'algorithm-report-mode-off',
+        'algorithm-aec-off',
+      ]);
+    }
     // Without PPG, nothing turns AEC on for the algorithm.
     setEnable(op, 'PPG_GREEN_EN', false);
-    expect(codes(op, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([
-      'algorithm-aec-off',
+    expect(codes(op, { hardware: SR68_10, firmware: V2_02_000 })).toEqual(['algorithm-aec-off']);
+  });
+
+  it('still warns about AEC on 2.02.000 when blue is the only PPG channel', () => {
+    // The firmware turns AEC on for green, IR or red. These boards have no blue
+    // LED, so it ignores PPG_BLUE_EN and leaves AEC as configured.
+    const op = createBlankVerisenseOperationalConfig();
+    setEnable(op, 'ALGO_HUB_EN', true);
+    write(op, 'ALGO_OP_MODE', 1);
+    write(op, 'ALGO_REPORT_MODE', 1);
+    setEnable(op, 'PPG_BLUE_EN', true);
+    expect(codes(op, { hardware: SR68_10, firmware: V2_02_000 })).toEqual(['algorithm-aec-off']);
+    for (const key of ['PPG_GREEN_EN', 'PPG_IR_EN', 'PPG_RED_EN']) {
+      setEnable(op, key, true);
+      expect(codes(op, { hardware: SR68_10, firmware: V2_02_000 }), key).toEqual([]);
+      setEnable(op, key, false);
+    }
+  });
+
+  it('takes another fixed version from the host, and null as none', () => {
+    const op = createBlankVerisenseOperationalConfig();
+    setEnable(op, 'PPG_RED_EN', true);
+    const ctx = { hardware: SR68_10, firmware: V2_01_006 };
+    expect(codes(op, { ...ctx, fixedFrom: V2_01_006 })).toEqual([]);
+    expect(codes(op, { hardware: SR68_10, firmware: V2_02_000, fixedFrom: null })).toEqual([
+      'ppg-without-algorithm-hub',
     ]);
-    // And PPG alone needs no hub there.
-    const ppgOnly = createBlankVerisenseOperationalConfig();
-    setEnable(ppgOnly, 'PPG_RED_EN', true);
-    expect(codes(ppgOnly, { hardware: SR68_10, firmware: fixed, fixedFrom: fixed })).toEqual([]);
   });
 
   it('returns nothing for an empty or short config', () => {
