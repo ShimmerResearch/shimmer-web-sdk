@@ -580,8 +580,11 @@ describe('checkVerisenseAlgorithmHubConfig with the mode', () => {
     expect(codes(opWith(0x82), FW_2_2_0)).toEqual([]);
   });
 
-  it('still warns where the mode does not apply', () => {
-    expect(codes(opWith(0x02), FW_2_2_0)).toContain('ppg-without-algorithm-hub');
+  it('nor without the mode from 2.2.0, where every PPG start runs the algorithm', () => {
+    expect(codes(opWith(0x02), FW_2_2_0)).toEqual([]);
+  });
+
+  it('still warns on older or unknown firmware, which ignores the mode', () => {
     expect(codes(opWith(0x82), FW_2_1_5)).toContain('ppg-without-algorithm-hub');
     expect(codes(opWith(0x82), null)).toContain('ppg-without-algorithm-hub');
   });

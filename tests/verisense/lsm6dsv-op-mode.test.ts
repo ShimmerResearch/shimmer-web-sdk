@@ -15,6 +15,7 @@ import {
   type VerisenseOperationalField,
 } from '../../src/devices/verisense/operationalConfig.js';
 import { OP_IDX } from '../../src/devices/verisense/constants.js';
+import { SensorLSM6DSV } from '../../src/devices/verisense/sensors/SensorLSM6DSV.js';
 
 // DEV-1638: the LSM6DSV accel and gyro operating-mode fields, and the rule the
 // firmware applies to a rate the selected mode lacks (keep the mode, fix the
@@ -41,8 +42,14 @@ const GYRO_HIGH_PERFORMANCE = [0, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
 const GYRO_LOW_POWER = [0, 2, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7];
 
 const SR68_10 = { revHwMajor: 68, revHwMinor: 10, revHwInternal: 0 };
+/** The first release with the fields, and the last without them (DEV-1785). */
 const FIXED = { major: 2, minor: 2, internal: 0 };
-const OLD = { major: 2, minor: 1, internal: 5 };
+const OLD = { major: 2, minor: 1, internal: 6 };
+const LATER = [
+  { major: 2, minor: 2, internal: 1 },
+  { major: 2, minor: 10, internal: 0 },
+  { major: 3, minor: 0, internal: 0 },
+];
 
 function imuConfig(): Uint8Array {
   const op = createBlankVerisenseOperationalConfig();
@@ -93,8 +100,21 @@ describe('LSM6DSV operating-mode fields (DEV-1638)', () => {
     expect(group.keys).toContain('LSM6DSV_OP_MODE_G');
   });
 
-  it('has no release yet that honours the fields', () => {
-    expect(VERISENSE_LSM6DSV_OP_MODES_MIN_FW).toBeNull();
+  it('names 2.02.000 as the first release that honours the fields', () => {
+    expect(VERISENSE_LSM6DSV_OP_MODES_MIN_FW).toEqual(FIXED);
+  });
+
+  it('decodes the rate and range the config holds, whatever the modes are', () => {
+    const op = imuConfig();
+    write(op, 'LSM6DSV_ODR_XL', 1); // 1.875 Hz, low-power
+    write(op, 'LSM6DSV_OP_MODE_XL', VERISENSE_LSM6DSV_OP_MODE_XL.LOW_POWER_3);
+    write(op, 'LSM6DSV_ODR_G', 2); // 7.5 Hz, low-power
+    write(op, 'LSM6DSV_OP_MODE_G', VERISENSE_LSM6DSV_OP_MODE_G.LOW_POWER);
+    setEnable(op, 'MAG_EN', true);
+    write(op, 'LIS2MDL_ODR', 1);
+    const sensor = new SensorLSM6DSV();
+    sensor.applyOperationalConfig(op);
+    expect([sensor.accelHz, sensor.gyroHz, sensor.magHz]).toEqual([1.875, 7.5, 30]);
   });
 });
 
@@ -117,8 +137,8 @@ describe('rate each mode runs (datasheet Tables 51 and 54)', () => {
 });
 
 describe('checkVerisenseLsm6dsvConfig', () => {
-  const fixedCtx = { hardware: SR68_10, firmware: FIXED, fixedFrom: FIXED };
-  const oldCtx = { hardware: SR68_10, firmware: OLD, fixedFrom: FIXED };
+  const fixedCtx = { hardware: SR68_10, firmware: FIXED };
+  const oldCtx = { hardware: SR68_10, firmware: OLD };
 
   it('says nothing about a config every firmware runs as written', () => {
     expect(checkVerisenseLsm6dsvConfig(imuConfig(), oldCtx)).toEqual([]);
@@ -163,9 +183,40 @@ describe('checkVerisenseLsm6dsvConfig', () => {
       'lsm6dsv-rate-undefined-on-firmware',
     ]);
     // Unknown firmware is treated as older.
+    for (const firmware of [null, undefined]) {
+      expect(
+        checkVerisenseLsm6dsvConfig(op, { hardware: SR68_10, firmware }).map((i) => i.code),
+      ).toEqual(['lsm6dsv-op-mode-not-supported', 'lsm6dsv-rate-undefined-on-firmware']);
+    }
+  });
+
+  it('takes the fields as honoured from 2.02.000, on every board with an LSM6DSV', () => {
+    const op = imuConfig();
+    write(op, 'LSM6DSV_ODR_XL', 1);
+    write(op, 'LSM6DSV_OP_MODE_XL', 2);
+    for (const [revHwMajor, revHwMinor] of [
+      [61, 5],
+      [61, 6],
+      [68, 9],
+      [68, 10],
+    ]) {
+      const hardware = { revHwMajor, revHwMinor, revHwInternal: 0 };
+      for (const firmware of [FIXED, ...LATER]) {
+        expect(
+          checkVerisenseLsm6dsvConfig(op, { hardware, firmware }),
+          `SR${revHwMajor}-${revHwMinor} ${JSON.stringify(firmware)}`,
+        ).toEqual([]);
+      }
+    }
+  });
+
+  it('takes another first version from the host, and null as none', () => {
+    const op = imuConfig();
+    write(op, 'LSM6DSV_OP_MODE_XL', 2);
+    expect(checkVerisenseLsm6dsvConfig(op, { ...oldCtx, fixedFrom: OLD })).toEqual([]);
     expect(
-      checkVerisenseLsm6dsvConfig(op, { hardware: SR68_10, fixedFrom: FIXED }).map((i) => i.code),
-    ).toEqual(['lsm6dsv-op-mode-not-supported', 'lsm6dsv-rate-undefined-on-firmware']);
+      checkVerisenseLsm6dsvConfig(op, { ...fixedCtx, fixedFrom: null }).map((i) => i.code),
+    ).toEqual(['lsm6dsv-op-mode-not-supported']);
   });
 
   it('ignores a sensor that is off', () => {
