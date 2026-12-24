@@ -369,16 +369,110 @@ describe('a held BLE link that was let go of, until Windows ends it', () => {
     },
   );
 
-  it('fails the try at the third that drops as it opens, and the next one goes on', async () => {
-    const { device } = await letGo(3100, { dropsAgain: [3, 6, 9] });
+  it('fails the try at the third that drops as it opens, which is let go of as well', async () => {
+    const { device, held } = await letGo(3100, { dropsAgain: [3, 6, 9] });
     await pass(4000);
-    const first = watch(transportTo(device).connect());
+    const t = transportTo(device);
+    // A client disconnects a transport whose connect() failed.
+    const first = watch(
+      t.connect().catch((e: Error) => t.disconnect().then(() => Promise.reject(e))),
+    );
     const letGoOf = 105 + 50 + 4000 + 3100 + 50;
     await pass(2 * letGoOf + 105);
     expect(first()).toMatch(/GATT Server is disconnected/);
-    // Windows holds that one too.
     const next = watch(transportTo(device).connect());
-    await pass(4000 + 3100 + REOPEN_MS);
+    await pass(500);
+    expect(held()).toBe(false);
+    await pass(3100 + REOPEN_MS);
+    expect(next()).toBe('connected');
+  });
+
+  it('and with no other try to come too, so that the device can be found again', async () => {
+    const { device, held, calls } = await letGo(3100, { dropsAgain: [3, 6, 9] });
+    await pass(4000);
+    watch(transportTo(device).connect());
+    await pass(60_000);
+    expect(held()).toBe(false);
+    expect(device.gatt!.connected).toBe(false);
+    calls.length = 0;
+    await pass(300_000);
+    expect(calls).toEqual([]);
+  });
+
+  // As one can be whose passkey is cancelled, say.
+  it.each([260, 6000])(
+    'fails the try at the third that is lost after %i ms, its services not found',
+    async (lostAfterMs) => {
+      const { device, settings, calls, drop, transport } = await up({ releaseMs: 3100 });
+      await transport.disconnect();
+      await pass(10_000);
+      settings.findMs = 20_000;
+      calls.length = 0;
+      const next = watch(transportTo(device).connect());
+      for (let n = 1; n <= 3; n++) {
+        await pass(100 + lostAfterMs);
+        expect(next()).toBeNull();
+        drop();
+        await pass(n < 3 ? 50 : 0);
+      }
+      expect(next()).toMatch(/GATT Server is disconnected/);
+      expect(calls.filter((c) => c === 'connect')).toHaveLength(4); // the letting go's too
+    },
+  );
+
+  it('and lets go after 4 s of each that Windows holds', async () => {
+    const { device, settings, drop, transport } = await up({ releaseMs: 3100 });
+    await transport.disconnect();
+    await pass(10_000);
+    settings.findMs = 20_000;
+    const next = watch(transportTo(device).connect());
+    for (let n = 1; n <= 3; n++) {
+      await pass(100 + 300);
+      expect(next()).toBeNull();
+      drop({ held: true });
+      if (n < 3) await pass(50 + 4000 + 3100 + 50);
+    }
+    await pass(0);
+    expect(next()).toMatch(/GATT Server is disconnected/);
+  });
+
+  it('that a try failed on leaves a later one the time that a passkey needs', async () => {
+    const { device, settings, calls } = await letGo(3100, { dropsAgain: [3, 6, 9] });
+    await pass(4000);
+    watch(transportTo(device).connect());
+    await pass(300_000);
+    settings.findMs = 20_000;
+    calls.length = 0;
+    const next = watch(transportTo(device).connect());
+    await pass(100 + 20_000);
+    expect(next()).toBe('connected');
+    expect(calls).not.toContain('disconnect');
+  });
+
+  it('that was let go of over 75 s ago is let go of again after 4 s, if there is one', async () => {
+    const { device, drop } = await letGo(3100);
+    await pass(76_000);
+    drop({ held: true }); // Windows has opened another by itself since
+    const next = watch(transportTo(device).connect());
+    await pass(4000 + 3100 + REOPEN_MS + 50);
+    expect(next()).toBe('connected');
+  });
+
+  it('is waited for through a word of a drop that is not of this link', async () => {
+    const { device } = await letGo(11_000);
+    const next = watch(transportTo(device).connect());
+    await pass(1000);
+    device.dispatchEvent(new Event('gattserverdisconnected'));
+    await pass(10_000 + REOPEN_MS);
+    expect(next()).toBe('connected');
+  });
+
+  it('is waited for through the disconnect() of a transport whose link dropped', async () => {
+    const { device, transport } = await letGo(11_000);
+    const next = watch(transportTo(device).connect());
+    await pass(1000);
+    await transport.disconnect(); // the page has done with the client that lost its link
+    await pass(10_000 + REOPEN_MS);
     expect(next()).toBe('connected');
   });
 
@@ -591,6 +685,22 @@ describe('a held BLE link that was let go of, until Windows ends it', () => {
       expect(device.gatt!.connected).toBe(false);
     },
   );
+
+  it('is let go of after 3 s by a second try too, which began while the first looked', async () => {
+    const { device, drop, calls } = await up({ releaseMs: 3100 });
+    drop({ held: true });
+    await pass(1000);
+    const older = watch(transportTo(device).connect());
+    await pass(1000);
+    calls.length = 0;
+    const newer = watch(transportTo(device).connect());
+    await pass(3000);
+    expect(older()).toMatch(/services were not found within 3 s/);
+    expect(newer()).toMatch(/services were not found within 3 s/);
+    const next = watch(transportTo(device).connect());
+    await pass(500 + 3100 + REOPEN_MS);
+    expect(next()).toBe('connected');
+  });
 
   it('leaves the later try the time that a passkey needs on the link the older one opened', async () => {
     const { device, settings, calls } = await letGo(3100);

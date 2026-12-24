@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebBluetoothTransport } from '../../src/core/transport/WebBluetoothTransport.js';
 import { VerisenseBleDevice } from '../../src/devices/verisense/VerisenseClient.js';
 import { ASM_COMMAND, NUS_TX, type AsmProperty } from '../../src/devices/verisense/constants.js';
 import {
@@ -311,4 +312,43 @@ describe('the DFU helpers after a drop as the connection opens', () => {
     expect(enter()).toBe('Unable to find DFU service');
     expect(calls).toEqual(['connect']);
   });
+});
+
+describe('the DFU helpers, when a later connect() has taken over', () => {
+  it.each(['setDfuMode', 'update'] as const)(
+    'leave its link alone, and do not try again (%s)',
+    async (stage) => {
+      const { device } = verisense({ drops: 0, connectMs: 100, findMs: 500 });
+      const failing = vi.fn(async () => {
+        await device.gatt!.connect();
+        await new Promise((r) => setTimeout(r, 5000));
+        throw new Error('GATT operation failed for unknown reason.');
+      });
+      const dfu = { setDfuMode: failing, update: failing } as unknown as SecureDfuLike;
+      const helper = watch(
+        stage === 'update'
+          ? updateVerisenseDfuImageWithRetry(dfu, device, {
+              initData: new ArrayBuffer(1),
+              imageData: new ArrayBuffer(1),
+            } as never)
+          : setVerisenseDfuModeWithRetry(dfu, device),
+      );
+      await pass(1000);
+      const later = new WebBluetoothTransport({
+        serviceUUID: 'service',
+        writeCharUUID: 'write',
+        notifyCharUUID: 'notify',
+        device,
+      });
+      const drops = vi.fn();
+      later.onDisconnect(drops);
+      const connect = watch(later.connect());
+      await pass(20_000);
+      expect(helper()).toMatch(/failed for unknown reason/);
+      expect(failing).toHaveBeenCalledTimes(1);
+      expect(connect()).toBe('done');
+      expect(drops).not.toHaveBeenCalled();
+      expect(device.gatt!.connected).toBe(true);
+    },
+  );
 });
