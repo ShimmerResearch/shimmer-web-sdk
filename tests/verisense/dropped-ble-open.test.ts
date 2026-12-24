@@ -74,7 +74,7 @@ describe('VerisenseBleDevice.connectWithRetry() after a drop as the connection o
     expect(connect()).toBe('done');
     expect(calls).toEqual([
       ...['connect', 'connect', 'disconnect'],
-      ...['connect', 'watch', 'connect', 'connect', 'found'],
+      ...['connect', 'watch', 'connect', 'watch', 'connect', 'found'],
     ]);
     expect(told).toEqual(['connected']);
     expect(onRetry).toHaveBeenCalledTimes(1);
@@ -233,7 +233,7 @@ describe('the DFU helpers after a drop as the connection opens', () => {
   const image = { initData: new ArrayBuffer(4), imageData: new ArrayBuffer(8) };
   const letGoThenFound = [
     ...['connect', 'connect', 'disconnect'],
-    ...['connect', 'watch', 'connect', 'found'],
+    ...['connect', 'watch', 'connect', 'watch', 'found'],
   ];
 
   it('setVerisenseDfuModeWithRetry() enters DFU mode on the next try', async () => {
@@ -288,6 +288,7 @@ describe('the DFU helpers after a drop as the connection opens', () => {
       'connect',
       'watch',
       'connect',
+      'watch',
       'found',
     ]);
   });

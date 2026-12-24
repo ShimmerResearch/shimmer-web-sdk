@@ -853,6 +853,10 @@ client.onDisconnect = () => {
   sensor has ended it. A connection made meanwhile would fail when that link
   ends. One that is still up after 4 s is let go of as well, because Windows may
   be holding it.
+- **A new try may start while an earlier one is still waiting for that.** The new
+  one gets the link. The earlier `connect()` rejects with "A later connection to
+  the device has taken over", and a `disconnect()` to clean up after it leaves
+  the new one's link alone.
 - **The waits grow:** 1 s before the first try, then 2, 4, 8 and 15 s at most
   (`initialDelayMs`, `retryDelayMs`, `backoffFactor`, `maxDelayMs`). It keeps
   going until cancelled unless `maxAttempts` or `maxDurationMs` is set.

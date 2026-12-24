@@ -160,8 +160,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private _notifyIsAcknowledged = false;
   /** The `connect()` now running, if any. */
   private _opening: Opening | null = null;
-  /** The last `connect()` left its link to be let go of: it is no longer this
-   * transport's to close. */
+  /** The last `connect()` left its link to be let go of, or to a later try: it is no
+   * longer this transport's to close. */
   private _linkGivenUp = false;
 
   private readonly _notifyCbs = new Set<(data: Uint8Array) => void>();
@@ -255,6 +255,21 @@ export class WebBluetoothTransport implements ShimmerTransport {
     const isLatestTry = beginTry(device);
     this._linkGivenUp = false;
     this._service = null;
+    try {
+      await this._openLink(device, opening, isLatestTry);
+    } catch (e) {
+      // A later try has the device, through another transport: the link is that one's,
+      // and a disconnect() to clean up after this try must leave it alone.
+      if (!isLatestTry() && this._opening === opening) this._linkGivenUp = true;
+      throw e;
+    }
+  }
+
+  private async _openLink(
+    device: BluetoothDevice,
+    opening: Opening,
+    isLatestTry: () => boolean,
+  ): Promise<void> {
     // Before listening for drops: the end of that link is no drop of this one.
     await untilLinkEnds(device, isLatestTry, opening.whenEnded);
 
@@ -305,7 +320,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
 
     this._log(
       'connected',
-      this._device.name ?? '(unnamed)',
+      device.name ?? '(unnamed)',
       this._notifyIsAcknowledged ? '(acknowledged/indicate subscription)' : '(notify subscription)',
     );
   }
