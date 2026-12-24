@@ -10,7 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **Verisense firmware 2.02.000 is now known to stream hub PPG without Algorithm Hub, and to honour the LSM6DSV operating modes** (DEV-1785). `VERISENSE_HUB_PPG_WITHOUT_ALGORITHM_MIN_FW` and `VERISENSE_LSM6DSV_OP_MODES_MIN_FW` were `null`, meaning no release had either. Both are now `{ major: 2, minor: 2, internal: 0 }`, and their type no longer includes `null`. Firmware before 2.02.000, or of unknown version, is treated as before.
-  - **Pulse+ with the algorithm hub (SR68-9, SR68-10):** `verisensePpgNeedsAlgorithmHub()` is false from 2.02.000. `checkVerisenseAlgorithmHubConfig()` no longer says there that PPG will be empty without Algorithm Hub, or warns about report mode Off with PPG on. The firmware handles both (its DEV-1610).
+  - **Pulse+ with the algorithm hub (SR68-9, SR68-10):** `verisensePpgNeedsAlgorithmHub()` is false from 2.02.000. `checkVerisenseAlgorithmHubConfig()` no longer says there that PPG will be empty without Algorithm Hub, or warns about report mode Off. Nor does it warn about AEC off when green, IR or red PPG is on. The firmware handles all three (its DEV-1610).
   - **AEC off still gets its warning when blue is the only PPG channel.** The firmware turns AEC on for green, IR or red only, and the check counted blue as well.
   - **LSM6DSV (SR61-5, SR61-6, SR68-9, SR68-10):** `checkVerisenseLsm6dsvConfig()` accepts the low-power modes from 2.02.000. For a rate the mode lacks, it names the rate that will run instead (the firmware's DEV-1638).
   - **Decoding is unchanged.** The rates come from the config the sensor reports, which already holds the rates that run.
