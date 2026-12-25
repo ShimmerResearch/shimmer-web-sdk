@@ -178,7 +178,7 @@ one to use where a passkey may have to be typed or a connection may drop as it
 opens. It also tries again when the browser refuses the connection within 2 s,
 which happens now and then when the sensor misses the start of it. A sensor that
 is off is not tried again: Chrome on Windows refuses that after about 8 s, in the
-same words. Those times count from when Chrome was first asked, as a new call
+same words. Those 8 s count from when Chrome was first asked, as a new call
 joins a connection it is still trying to make. A drop before `connected` is not announced as `disconnected`: the
 rejected `connect()` reports it.
 

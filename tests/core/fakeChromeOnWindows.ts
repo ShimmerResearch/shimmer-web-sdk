@@ -167,7 +167,8 @@ export function fakeChromeOnWindows(opts: FakeChromeOptions = {}) {
       calls.push(connected ? 'disconnect' : 'disconnect, ignored');
       if (!connected) {
         // The page's calls are cancelled. Chrome goes on with its connection, which a later
-        // call joins (measured on an SR68-10 that was switched off, DEV-1878).
+        // call joins (measured on an SR68-10 that was switched off, DEV-1878). A call to a
+        // device in reach is left to finish: cancelling one of those was not measured.
         const was = waiting;
         waiting = [];
         for (const { refuse } of was)
