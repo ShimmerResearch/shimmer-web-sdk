@@ -1,4 +1,5 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
+import { atMost } from '../atMost.js';
 import {
   beginTry,
   closeLink,
@@ -7,7 +8,7 @@ import {
   linkClosing,
   linkDropped,
   linkGood,
-  triedSince,
+  triesOn,
   untilLinkEnds,
   whenLetGo,
 } from './heldLink.js';
@@ -34,6 +35,12 @@ const FIND_SERVICE_TIMEOUT_MS = 45000;
  * time.
  */
 const FIND_SERVICE_IF_HELD_TIMEOUT_MS = 3000;
+
+/**
+ * How long `disconnect()` waits for the notifications to stop before it closes the link. A
+ * sensor took about 15 ms. On a link that is stuck it never happens.
+ */
+const STOP_NOTIFICATIONS_LIMIT_MS = 1000;
 
 /** One {@link WebBluetoothTransport.connect}, which a `disconnect()` ends. */
 interface Opening {
@@ -165,6 +172,10 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private _notifyIsAcknowledged = false;
   /** The `connect()` now running, if any. */
   private _opening: Opening | null = null;
+  /** Every connect() that is running: a second one does not end the first. */
+  private readonly _openings = new Set<Opening>();
+  /** What {@link triesOn} the device was when the last connect() came to use it. */
+  private _comer = 0;
   /** The link was lost, or the last `connect()` left it to be let go of, or to a later
    * try: whatever connection the page has now is not this transport's to close. */
   private _linkGivenUp = false;
@@ -237,13 +248,15 @@ export class WebBluetoothTransport implements ShimmerTransport {
    * There, a `connect()` soon after {@link disconnect} waits in the same way for
    * the link that was closed to end, and lets go of one still up after 4 s.
    * {@link disconnect} ends a `connect()` that is running, and one to the same device that
-   * comes while it runs waits for it, for up to 1 s.
+   * comes while it runs, through any transport, waits for it.
    */
   async connect(): Promise<void> {
     const opening = (this._opening = newOpening());
+    this._openings.add(opening);
     try {
       await this._open(opening);
     } finally {
+      this._openings.delete(opening);
       if (this._opening === opening) this._opening = null;
     }
   }
@@ -258,7 +271,9 @@ export class WebBluetoothTransport implements ShimmerTransport {
     }
 
     const device = this._device;
-    await Promise.race([opening.whenEnded, whenLetGo(device)]);
+    const free = whenLetGo(device);
+    this._comer = triesOn(device);
+    await Promise.race([opening.whenEnded, free]);
     const isLatestTry = beginTry(device);
     opening.overtaken = () => !isLatestTry();
     this._linkGivenUp = false;
@@ -430,6 +445,12 @@ export class WebBluetoothTransport implements ShimmerTransport {
     );
   }
 
+  /** Whether another connection to the device has come since this one's, through any transport. */
+  get overtaken(): boolean {
+    return this._device !== null && triesOn(this._device) !== this._comer;
+  }
+
+  /** Close the link. That takes some milliseconds, or up to 1 s where the link is stuck. */
   async disconnect(): Promise<void> {
     const closed = this._close();
     if (this._device) linkClosing(this._device, closed);
@@ -438,35 +459,27 @@ export class WebBluetoothTransport implements ShimmerTransport {
 
   private async _close(): Promise<void> {
     const opening = this._opening;
-    opening?.end();
-    // One that has not waited for this any longer.
-    const overtaken = this._device ? triedSince(this._device) : () => false;
+    this._openings.forEach((o) => o.end());
     // Nor is a link this transport's to close where a later try began before it was up,
     // or its notifications to stop: Chrome gives both tries the same characteristic.
-    const isOurs = () => !this._linkGivenUp && !opening?.overtaken() && !overtaken();
+    const isOurs = () => !this._linkGivenUp && !opening?.overtaken();
     try {
-      if (this._notifyChar) {
-        try {
-          if (isOurs()) await this._notifyChar.stopNotifications();
-        } catch {
-          /* ignore */
+      const chars = [this._notifyChar, this._rxFlowChar].filter((c) => c !== null);
+      let closing = false;
+      const stop = async () => {
+        for (const char of chars) {
+          if (!closing && isOurs()) await char.stopNotifications().catch(() => {});
         }
-        this._notifyChar.removeEventListener(
-          'characteristicvaluechanged',
-          this._onCharacteristicChanged,
-        );
-      }
-      if (this._rxFlowChar) {
-        try {
-          if (isOurs()) await this._rxFlowChar.stopNotifications();
-        } catch {
-          /* ignore */
-        }
-        this._rxFlowChar.removeEventListener('characteristicvaluechanged', this._onFlowChanged);
-      }
-      if (this._device) {
-        this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
-      }
+      };
+      // Closing the link ends one that is stuck.
+      if (chars.length) await atMost(stop(), STOP_NOTIFICATIONS_LIMIT_MS);
+      closing = true;
+      this._notifyChar?.removeEventListener(
+        'characteristicvaluechanged',
+        this._onCharacteristicChanged,
+      );
+      this._rxFlowChar?.removeEventListener('characteristicvaluechanged', this._onFlowChanged);
+      this._device?.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
       if (isOurs() && this._device) closeLink(this._device);
     } finally {
       this._server = null;

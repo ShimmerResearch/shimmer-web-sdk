@@ -37,3 +37,47 @@ export function watch(work: Promise<unknown>): () => string | null {
 }
 
 export const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+/** A Verisense's USB port, in the states that Web Serial gives one: it cannot be opened unless
+ * it is closed, nor closed unless it is open. */
+export function usbPort({ openMs = 100, closeMs = 5 } = {}) {
+  const invalid = (why: string) => Object.assign(new Error(why), { name: 'InvalidStateError' });
+  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  let state: 'closed' | 'opening' | 'open' | 'closing' = 'closed';
+  let received: ReadableStreamDefaultController<Uint8Array> | null = null;
+  const port = {
+    readable: null as ReadableStream<Uint8Array> | null,
+    writable: null as WritableStream<Uint8Array> | null,
+    getInfo: () => ({ usbVendorId: 0x1915 }),
+    async open() {
+      if (state !== 'closed') throw invalid('The port is already open.');
+      state = 'opening';
+      await wait(openMs);
+      state = 'open';
+      port.readable = new ReadableStream({ start: (r) => void (received = r) });
+      port.writable = new WritableStream({
+        write(chunk) {
+          const reply = erased(new Uint8Array(chunk));
+          if (reply) setTimeout(() => received?.enqueue(reply), 1);
+        },
+      });
+    },
+    async close() {
+      if (state !== 'open') throw invalid('The port is already closed.');
+      state = 'closing';
+      await wait(closeMs);
+      state = 'closed';
+      port.readable = port.writable = null;
+    },
+    async setSignals() {},
+  };
+  return {
+    port: port as unknown as SerialPort,
+    state: () => state,
+    unplug() {
+      state = 'closed';
+      received?.error(new Error('The device has been lost.'));
+      received = null;
+    },
+  };
+}

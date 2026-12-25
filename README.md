@@ -183,7 +183,9 @@ rejected `connect()` reports it.
 
 Of the calls that connect or disconnect one client, the latest counts. It ends a
 connection that is still being made, which fails with "Connect cancelled", and a
-connection begun while a `disconnect()` runs waits for that first.
+connection begun while a `disconnect()` runs waits for that first. Call
+`disconnect()` before you connect to another sensor: the first one's link stays
+open otherwise.
 
 `startStreaming()` and `writeOperationalConfig()` can take a few seconds. The
 firmware acknowledges both only once the sensors are up, which on a Pulse+ has

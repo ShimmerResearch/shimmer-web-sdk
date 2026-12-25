@@ -523,7 +523,7 @@ describe('VerisenseBleDevice where a new connection meets an old one', () => {
     await pass(4000);
     writeChar.writeValue = writeChar.writeValueWithoutResponse = answering;
     const second = watch(v.connectWithRetry({ device }));
-    await pass(2000);
+    await pass(6000); // 1 s, and the link's end
     expect(second()).toBe('done');
   });
 

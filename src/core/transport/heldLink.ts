@@ -111,11 +111,9 @@ const LOST_LIMIT = 3;
  * in the same words after 7.7 to 8.0 s, 22 of 22. All in Chrome on Windows. */
 const REFUSED_SOON_MS = 2000;
 
-/** How long a try waits for a transport that is closing its link to the device. Stopping
- * the notifications first takes some milliseconds, or for ever on a link that is stuck. */
-export const LINK_CLOSING_LIMIT_MS = 1000;
-
 const refusedSoon = new WeakSet<object>();
+
+const TAKEN_OVER = 'A later connect() to the device has taken over';
 
 interface DeviceLink {
   /** Counts the tries that have come to use the device, those still waiting among them. */
@@ -123,7 +121,7 @@ interface DeviceLink {
   /** Counts the tries that have begun to use the device. */
   tries: number;
   lettingGo: Promise<void> | null;
-  /** While a transport is closing its link: see {@link linkClosing}. */
+  /** While a link is being closed: see {@link linkClosing}. */
   closing: Promise<void> | null;
   /** A link that was up dropped, and none has been made good since. */
   dropped: boolean;
@@ -174,26 +172,24 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  * once nothing is being let go of or closed on it: at once if nothing is. The link can
  * still be up then: see {@link untilLinkEnds}.
  */
-export async function whenLetGo(device: BluetoothDevice): Promise<void> {
+export function whenLetGo(device: BluetoothDevice): Promise<void> {
   const link = linkOf(device);
   link.comers++;
-  await Promise.all([link.lettingGo, link.closing]);
+  const free = (): Promise<void> =>
+    link.lettingGo || link.closing
+      ? Promise.all([link.lettingGo, link.closing]).then(free)
+      : Promise.resolve();
+  return free();
 }
 
 /**
- * Say that a transport is closing its link to `device`, which `closed` is the end of. A try
- * that comes meanwhile waits for that, for up to {@link LINK_CLOSING_LIMIT_MS}: it would
- * join the link, and lose it.
+ * Say that a transport is closing its link to `device`, or that its client is about to have
+ * it do so. A try that comes before `closed` has resolved waits for it: it would join the
+ * link, and lose it. So `closed` must not take for ever, whatever the link does.
  */
 export function linkClosing(device: BluetoothDevice, closed: Promise<void>): void {
   const link = linkOf(device);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, LINK_CLOSING_LIMIT_MS);
-  });
-  const over = Promise.allSettled([link.closing, closed]);
-  const closing = Promise.race([over, limit]).then(() => {
-    clearTimeout(timer);
+  const closing = Promise.allSettled([link.closing, closed]).then(() => {
     if (link.closing === closing) link.closing = null;
   });
   link.closing = closing;
@@ -231,13 +227,6 @@ export function beginTry(device: BluetoothDevice): () => boolean {
   const link = linkOf(device);
   const n = ++link.tries;
   return () => link.tries === n;
-}
-
-/** Says whether a try has begun to use `device` since this was called. */
-export function triedSince(device: BluetoothDevice): () => boolean {
-  const link = linkOf(device);
-  const { tries } = link;
-  return () => link.tries !== tries;
 }
 
 /** How many tries have come to use `device`: more than before if another has since. */
@@ -318,6 +307,8 @@ export async function untilLinkEnds(
   // Let go of or closed now, the last link ends by itself. A newer one may be held.
   const endingIfClosed = () => (link.ending === 'let go' && !link.opened ? 'let go' : 'closed');
   for (;;) {
+    // One can have come, and gone again, in the pause before this.
+    if (!isLatestTry()) throw new Error(TAKEN_OVER);
     const had = gatt.connected;
     const asked = Date.now();
     try {
@@ -379,7 +370,7 @@ export async function untilLinkEnds(
       timers.forEach(clearTimeout);
       device.removeEventListener('gattserverdisconnected', onDisconnected);
     }
-    if (!isLatestTry()) throw new Error('A later connect() to the device has taken over');
+    if (!isLatestTry()) throw new Error(TAKEN_OVER);
     if (outcome === 'closed by the page') {
       link.ending = endingIfClosed();
       throw new Error('The device was disconnected while it was connecting');
