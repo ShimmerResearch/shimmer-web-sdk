@@ -45,7 +45,6 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **`shimmer-host-core`** gets the same rule under DEV-1888.
 - **`connectWithRetry()` tries again when Chrome refuses a connection at once** (DEV-1878). It gave up on "Connection attempt failed", which comes when the sensor misses the start of a new link.
   - **Only a refusal within 2 s is tried again.** In Chrome on Windows, 33 of 33 such refusals took 0.09 to 0.33 s. A sensor that is off, or in its bootloader, is refused in the same words after 7.7 to 8.0 s, 22 of 22, and is still reported then and not three times as late. After a Disconnect it had come to take 16 s, and takes 8 s again.
-  - **Nor is one 7 s or more after Chrome was first asked for that connection,** however soon after the last call. Chrome makes one at a time to a sensor: a `connect()` made meanwhile joins it, and is refused when it is, even if the page has cancelled the first one. So a Disconnect and a new Connect while a sensor that is off is still being tried no longer add 8 s. On an SR68-10 that was switched off, the new Connect failed in 1.1 s, where it took 9.2 to 9.3 s.
   - **`onRetry` gets the reason `gatt-disconnected`,** with Chrome's words in `error`.
   - **`connect()` still makes one try,** and fails with Chrome's words.
   - **Every retry, whatever its reason,** now uses the device the user first chose. It showed the chooser again before.
