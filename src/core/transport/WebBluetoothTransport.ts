@@ -4,8 +4,10 @@ import {
   closeLink,
   connectGatt,
   letGo,
+  linkClosing,
   linkDropped,
   linkGood,
+  triedSince,
   untilLinkEnds,
   whenLetGo,
 } from './heldLink.js';
@@ -234,7 +236,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
    * drops, that is 3 s for a connection that Windows looks to be holding.
    * There, a `connect()` soon after {@link disconnect} waits in the same way for
    * the link that was closed to end, and lets go of one still up after 4 s.
-   * {@link disconnect} ends a `connect()` that is running.
+   * {@link disconnect} ends a `connect()` that is running, and one to the same device that
+   * comes while it runs waits for it, for up to 1 s.
    */
   async connect(): Promise<void> {
     const opening = (this._opening = newOpening());
@@ -428,11 +431,19 @@ export class WebBluetoothTransport implements ShimmerTransport {
   }
 
   async disconnect(): Promise<void> {
+    const closed = this._close();
+    if (this._device) linkClosing(this._device, closed);
+    await closed;
+  }
+
+  private async _close(): Promise<void> {
     const opening = this._opening;
     opening?.end();
+    // One that has not waited for this any longer.
+    const overtaken = this._device ? triedSince(this._device) : () => false;
     // Nor is a link this transport's to close where a later try began before it was up,
     // or its notifications to stop: Chrome gives both tries the same characteristic.
-    const isOurs = () => !this._linkGivenUp && !opening?.overtaken();
+    const isOurs = () => !this._linkGivenUp && !opening?.overtaken() && !overtaken();
     try {
       if (this._notifyChar) {
         try {
