@@ -348,6 +348,27 @@ describe('VerisenseBleDevice.connectWithRetry() where Chrome refuses the connect
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
+  // Chrome was still trying the first, which the second joined. The sensor was switched on
+  // meanwhile, and only a new connection finds it (measured on an SR68-10, DEV-1878).
+  it('soon after a disconnect(), 7.8 s after the first was asked for, tries again', async () => {
+    const { device, calls, leave, refuse, comeBack } = verisense(good);
+    leave();
+    const v = client();
+    const first = watch(v.connectWithRetry({ device }));
+    await pass(6500);
+    await v.disconnect();
+    await pass(500);
+    const again = watch(v.connectWithRetry({ device }));
+    await pass(800);
+    refuse();
+    refuse();
+    comeBack();
+    await pass(1000);
+    expect(first()).toMatch(/Connect cancelled/);
+    expect(again()).toBe('done');
+    expect(calls).toEqual(['connect', 'connect', 'connect', 'found']);
+  });
+
   it('for a try that a later one has replaced, leaves the device to that one', async () => {
     const { device, calls, leave, refuse, comeBack } = verisense(good);
     leave();
@@ -401,6 +422,34 @@ describe('VerisenseBleDevice.connectWithRetry() while an earlier one waits for a
       expect(next).toBe('done');
       expect(up).toBe(true);
     }
+  });
+
+  // During the first request, one of its repeats, and the pause between two of those.
+  it.each([1000, 5000, 6650])(
+    'is ended by disconnect(), which leaves the client no device, %i ms after it',
+    async (ms) => {
+      const good = { drops: 0, connectMs: 100, findMs: 500 };
+      const { device, notifyChar } = verisense({ ...good, answer: () => null });
+      // So that the connection ends before the client has closed its link.
+      notifyChar.stopNotifications = () => new Promise((done) => setTimeout(done, 5));
+      const v = new VerisenseBleDevice({ debug: false });
+      const connect = watch(v.connectWithRetry({ device }));
+      await pass(ms);
+      expect(v.device).toBe(device);
+      void v.disconnect();
+      await pass(500);
+      expect(connect()).toMatch(/Connect cancelled/);
+      expect(v.device).toBeNull();
+    },
+  );
+
+  it('and no try gets one, leaves the client the device', async () => {
+    const { device } = verisense({ drops: 0, connectMs: 100, findMs: 500, answer: () => null });
+    const v = new VerisenseBleDevice({ debug: false });
+    const connect = watch(v.connectWithRetry({ device }));
+    await pass(120_000);
+    expect(connect()).toBe('Request timeout');
+    expect(v.device).toBe(device);
   });
 });
 

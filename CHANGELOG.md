@@ -49,6 +49,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - **`connect()` still makes one try,** and fails with Chrome's words.
   - **Every retry, whatever its reason,** now uses the device the user first chose. It showed the chooser again before.
   - **A retry no longer takes the link from a newer connection.** None is made if another client has come to use the device in the 0.25 s before it. On the same client, a new connection of any kind ends an earlier `connectWithRetry()` with "Connect cancelled", and gets the link. Either could leave both unconnected before.
+  - **A `connectWithRetry()` that `disconnect()` ends while it pairs** leaves `client.device` null, as `disconnect()` always has.
   - **A transport whose connection was refused,** or came up after a later one had begun, no longer closes the later one's link or stops its notifications.
   - **Checked in Chrome 159 on Windows 11** on an SR68-10 paired with a passkey. All of 420 reconnects after a dropped link connected. Chrome refused 10 of them at once, and those were ready within 1.3 s. Switched off, the sensor was reported in 8.1 to 8.2 s, after one connection.
   - **`shimmer-host-core`** gets the same rule under DEV-1888.
