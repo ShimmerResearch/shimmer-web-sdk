@@ -918,6 +918,13 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     });
   }
 
+  /**
+   * Close the link, and end a connection that is still being made.
+   *
+   * Many applications call this to tidy up, as they hear that a link is closed: from an event, or
+   * from a request or a sync that failed. It then leaves alone the connection that the link was
+   * closed for. So to end that one, do not wait for an earlier link's request or sync first.
+   */
   override async disconnect(opts: { reason?: string } = {}): Promise<boolean> {
     if (this._telling > 0 && this._toldIn === this._calls) {
       // The application tidies up after a link that is being closed, for a new connection
@@ -1210,10 +1217,13 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       }
 
       if (writable) {
-        await writable.close();
-        // The caller hears only now that the sync failed. If the link is closed by then, its
-        // disconnect() is still only its tidying up.
-        if (this._linkClosing || this._linkNumber !== link) this._tell(() => {});
+        try {
+          await writable.close();
+        } finally {
+          // The caller hears only now that the sync failed. If the link is closed by then, its
+          // disconnect() is still only its tidying up.
+          if (this._linkClosing || this._linkNumber !== link) this._tell(() => {});
+        }
       }
     }
   }

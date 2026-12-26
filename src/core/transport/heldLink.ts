@@ -125,8 +125,7 @@ interface DeviceLink {
   begun: number;
   /** Those that have begun and still want a link, or have one. */
   live: Set<number>;
-  /** The link that is up was made by a try's gatt.connect(), or joined by it. The page can have
-   * one of its own. */
+  /** The link that is up was made by a try's gatt.connect(). The page can have one of its own. */
   made: boolean;
   lettingGo: Promise<void> | null;
   /** While a link is being closed: see {@link linkClosing}. */
@@ -253,8 +252,10 @@ async function openGatt(
 ): Promise<BluetoothRemoteGATTServer> {
   const asked = Date.now();
   try {
-    const server = await gatt.connect();
     const link = linkOf(device);
+    const joins = gatt.connected && !link.made; // the page's own
+    const server = await gatt.connect();
+    if (joins || !gatt.connected) return server;
     if (!link.made) {
       // Whoever ends it: Chrome says so of a disconnect() of the page's as well.
       const ended = () => void (link.made = false);
@@ -301,7 +302,7 @@ export function closeLink(device: BluetoothDevice, ending: 'let go' | 'closed' =
 
 /**
  * Close a link to `device` that a try made and none wants, for one that is over. Of two
- * connections asked for at once, Chrome can refuse one and make the other: it did in 7 of 28
+ * connections asked for at once, Chrome can refuse one and make the other: it did in 11 of 44
  * runs on the bench. If the one it made was given up on, it has left its link to the one that
  * was refused.
  */

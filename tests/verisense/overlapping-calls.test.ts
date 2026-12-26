@@ -781,6 +781,30 @@ describe('an application that calls disconnect() as it hears that its link is cl
     },
   );
 
+  it.each(['USB', 'another sensor'])('goes on to %s though the file fails to close', async (to) => {
+    const [one, two, usb] = [sensor(), sensor(), usbPort()];
+    const v = client();
+    watch(v.connectWithRetry({ device: one.device }));
+    await pass(1000);
+    const close = async () => {
+      await new Promise((done) => setTimeout(done, 100));
+      throw new Error('The disk is full');
+    };
+    const file = { createWritable: async () => ({ write: async () => {}, close }) };
+    const fileHandle = file as unknown as FileSystemFileHandle;
+    const sync = v.transferLoggedData({ fileHandle, timeoutMs: 60_000 });
+    const tidied = watch(sync.catch(() => v.disconnect()));
+    await pass(50);
+    const next = watch(
+      to === 'USB'
+        ? v.connectSerial({ port: usb.port })
+        : v.connectWithRetry({ device: two.device }),
+    );
+    await pass(20_000);
+    expect([tidied(), next()]).toEqual(['done', 'done']);
+    expect(to === 'USB' ? usb.state() === 'open' : two.up()).toBe(true);
+  });
+
   it('is heeded where a sync into a file fails, and the link is still up', async () => {
     const { device, up } = sensor();
     const v = client();
@@ -1230,7 +1254,7 @@ describe('a try that waits for the last link to end', () => {
 
 /**
  * Of two connections asked for at once, just after a link was closed, Chrome refused the second
- * and made the first in 7 of 28 runs on the bench (DEV-1878). In one of them the
+ * and made the first in 11 of 44 runs on the bench (DEV-1878). In one of them the
  * refusal came after 95 ms, and the first was made after 101 ms.
  */
 describe('two connections of which Chrome refuses one', () => {
@@ -1386,6 +1410,52 @@ describe('two connections of which Chrome refuses one', () => {
       await pass(10_000);
       expect(up()).toBe(false);
       void device.gatt!.connect();
+      await pass(1000);
+      void v.disconnect();
+      await pass(5000);
+      expect(up()).toBe(true);
+    });
+
+    it('though another client joined it, which found no service', async () => {
+      const { device, drop, up } = sensor();
+      const [v, w] = [client(), client()];
+      watch(v.connect({ device }));
+      await pass(1000);
+      drop();
+      await pass(10_000);
+      runOn('macOS');
+      const gatt = device.gatt!;
+      void gatt.connect();
+      await pass(1000);
+      const none = new Error('No Services matching UUID found in Device.');
+      vi.spyOn(gatt, 'getPrimaryService').mockRejectedValue(none);
+      const failed = watch(w.connect({ device }));
+      await pass(5000);
+      expect(failed()).toBe(none.message);
+      expect(up()).toBe(true);
+      void v.disconnect();
+      await pass(5000);
+      expect(up()).toBe(true);
+    });
+
+    it('after one that ended just as it was made', async () => {
+      const { device, drop, up } = sensor();
+      runOn('macOS');
+      const v = client();
+      watch(v.connect({ device }));
+      await pass(1000);
+      drop();
+      const gatt = device.gatt!;
+      const connect = gatt.connect.bind(gatt);
+      gatt.connect = async () => {
+        await connect();
+        gatt.disconnect();
+        return gatt;
+      };
+      watch(over(device).connect());
+      await pass(5000);
+      gatt.connect = connect;
+      void gatt.connect();
       await pass(1000);
       void v.disconnect();
       await pass(5000);
