@@ -486,7 +486,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       if (!isLatest()) throw new Error(CONNECT_CANCELLED_MESSAGE);
       return true;
     } catch (e) {
-      throw isLatest() ? e : await this._cancelled(transport, e);
+      if (!isLatest()) throw await this._cancelled(transport, e);
+      this._toldIn = 0; // as where it is up
+      throw e;
     }
   }
 
@@ -1119,6 +1121,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
     if (fileHandle) writable = await fileHandle.createWritable();
 
+    const link = this._linkNumber;
     this._mode = 'logged';
     this._resetAssembler();
     this._loggedChain = Promise.resolve();
@@ -1206,7 +1209,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         sync.timer = null;
       }
 
-      if (writable) await writable.close();
+      if (writable) {
+        await writable.close();
+        // The caller hears only now that the sync failed. If the link is closed by then, its
+        // disconnect() is still only its tidying up.
+        if (this._linkClosing || this._linkNumber !== link) this._tell(() => {});
+      }
     }
   }
 

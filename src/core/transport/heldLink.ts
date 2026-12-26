@@ -125,6 +125,9 @@ interface DeviceLink {
   begun: number;
   /** Those that have begun and still want a link, or have one. */
   live: Set<number>;
+  /** The link that is up was made by a try's gatt.connect(), or joined by it. The page can have
+   * one of its own. */
+  made: boolean;
   lettingGo: Promise<void> | null;
   /** While a link is being closed: see {@link linkClosing}. */
   closing: Promise<void> | null;
@@ -151,6 +154,7 @@ function linkOf(device: BluetoothDevice): DeviceLink {
       waiting: new Set(),
       begun: 0,
       live: new Set(),
+      made: false,
       lettingGo: null,
       closing: null,
       dropped: false,
@@ -192,7 +196,7 @@ export interface Turn {
    * closed or lost. One that never began then counts for nothing.
    */
   leave(): void;
-  /** Whether a later try has come, and has begun or still waits to. */
+  /** Whether a later try has come that still wants a link, or has one. */
   overtaken(): boolean;
 }
 
@@ -217,7 +221,7 @@ export function comeTo(device: BluetoothDevice): Turn {
       link.waiting.delete(n);
       link.live.delete(n);
     },
-    overtaken: () => Math.max(link.begun, ...link.waiting) > n,
+    overtaken: () => Math.max(0, ...link.live, ...link.waiting) > n,
   };
 }
 
@@ -243,12 +247,21 @@ export function wasRefusedSoon(error: unknown): boolean {
 }
 
 async function openGatt(
+  device: BluetoothDevice,
   gatt: BluetoothRemoteGATTServer,
   isLatestTry: () => boolean,
 ): Promise<BluetoothRemoteGATTServer> {
   const asked = Date.now();
   try {
-    return await gatt.connect();
+    const server = await gatt.connect();
+    const link = linkOf(device);
+    if (!link.made) {
+      // Whoever ends it: Chrome says so of a disconnect() of the page's as well.
+      const ended = () => void (link.made = false);
+      device.addEventListener('gattserverdisconnected', ended, { once: true });
+    }
+    link.made = true;
+    return server;
   } catch (e) {
     const soon = Date.now() - asked < REFUSED_SOON_MS;
     if (soon && isLatestTry() && e instanceof Error && /connection attempt failed/i.test(e.message))
@@ -287,14 +300,15 @@ export function closeLink(device: BluetoothDevice, ending: 'let go' | 'closed' =
 }
 
 /**
- * Close a link to `device` that no try wants, for one that is over. Of two connections asked
- * for at once, Chrome can refuse one and make the other (seen on the bench). If the one it
- * made was given up on, it has left its link to the one that was refused.
+ * Close a link to `device` that a try made and none wants, for one that is over. Of two
+ * connections asked for at once, Chrome can refuse one and make the other: it did in 7 of 28
+ * runs on the bench. If the one it made was given up on, it has left its link to the one that
+ * was refused.
  */
 export function closeIfUnwanted(device: BluetoothDevice): void {
   const link = linkOf(device);
   // The letting go makes a connection of its own, and closes it.
-  if (!link.live.size && !link.lettingGo) closeLink(device);
+  if (link.made && !link.live.size && !link.lettingGo) closeLink(device);
 }
 
 /**
@@ -346,7 +360,7 @@ export async function untilLinkEnds(
     const had = gatt.connected;
     const asked = Date.now();
     try {
-      await openGatt(gatt, isLatestTry);
+      await openGatt(device, gatt, isLatestTry);
     } catch (e) {
       // The last link has ended, and the device missed the start of the new one before
       // Chrome could say it was connected. That was over in 0.3 s, and Windows did not
@@ -457,7 +471,7 @@ export async function connectGatt(
   const had = gatt.connected;
   const suspect = onWindows() && link.dropped;
   const asked = Date.now();
-  const server = await openGatt(gatt, isLatestTry);
+  const server = await openGatt(device, gatt, isLatestTry);
   if (!had) link.maybeHeld = suspect && Date.now() - asked < AT_ONCE_MS;
   return { server, maybeHeld: link.maybeHeld };
 }

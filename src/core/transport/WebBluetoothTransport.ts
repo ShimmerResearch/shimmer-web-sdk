@@ -336,7 +336,10 @@ export class WebBluetoothTransport implements ShimmerTransport {
       },
     );
     // Connected after disconnect(), which had no link to close: connect() does it.
-    if (opening.ended) return opening.whenEnded;
+    if (opening.ended) {
+      if (isLatestTry()) closeLink(device);
+      return opening.whenEnded;
+    }
     this._linkGivenUp = false;
     this._server = server;
     this._service = await this._findService(
@@ -480,13 +483,16 @@ export class WebBluetoothTransport implements ShimmerTransport {
     await closed;
   }
 
-  private _leave(): void {
-    this._turns.forEach((turn) => turn.leave());
-    this._turns.clear();
+  private _leave(turns: Turn[]): void {
+    for (const turn of turns) {
+      turn.leave();
+      this._turns.delete(turn);
+    }
   }
 
   private async _close(): Promise<void> {
     const opening = this._opening;
+    const turns = [...this._turns]; // not that of a connect() that comes meanwhile
     this._openings.forEach((o) => o.end());
     // Nor is a link this transport's to close where a later try began before it was up,
     // or its notifications to stop: Chrome gives both tries the same characteristic. And
@@ -510,11 +516,11 @@ export class WebBluetoothTransport implements ShimmerTransport {
       );
       this._rxFlowChar?.removeEventListener('characteristicvaluechanged', this._onFlowChanged);
       this._device?.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
-      this._leave();
+      this._leave(turns);
       if (this._device) {
         if (isOurs()) closeLink(this._device);
         // Left to a later connect(), which can have been refused, or given up on.
-        else if (this.overtaken) closeIfUnwanted(this._device);
+        else closeIfUnwanted(this._device);
       }
     } finally {
       this._server = null;
@@ -608,7 +614,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._service) linkDropped(this._device);
       if (!this._device.gatt?.connected) this._linkGivenUp = true;
       this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
-      if (!this._opening) this._leave();
+      if (!this._opening) this._leave([...this._turns]);
     }
     for (const cb of this._disconnectCbs) {
       try {

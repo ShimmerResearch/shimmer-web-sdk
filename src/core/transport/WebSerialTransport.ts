@@ -47,6 +47,9 @@ const endedWhileOpening = () => new Error('The serial port was closed while it w
  * be opened before that is over. */
 const closings = new WeakMap<SerialPort, Promise<void>>();
 
+/** How long a connect() waits for that. Then the port says what is wrong with it. */
+const WAIT_LIMIT_MS = 20_000;
+
 function portClosing(port: SerialPort, ...over: (Promise<void> | undefined)[]): void {
   closings.set(
     port,
@@ -293,7 +296,7 @@ export class WebSerialTransport implements ShimmerTransport {
     }
     const port = this._port;
 
-    await Promise.race([closings.get(port), opening.whenEnded]);
+    await Promise.race([atMost(() => closings.get(port), WAIT_LIMIT_MS), opening.whenEnded]);
     if (opening.ended) throw endedWhileOpening();
     await this._openWithTimeout(port);
     const closeIfEnded = async () => {

@@ -43,7 +43,7 @@ describe('comeTo()', () => {
     expect([first.overtaken(), second.overtaken()]).toEqual([true, false]);
   });
 
-  it('counts one that was given up on only if it had begun', () => {
+  it("does not count one that was given up on, though the link is not the earlier one's again", () => {
     const device = newDevice();
     const first = comeTo(device);
     const isFirstLatest = first.begin();
@@ -53,7 +53,8 @@ describe('comeTo()', () => {
     expect([first.overtaken(), isFirstLatest()]).toEqual([false, true]);
     const third = comeTo(device);
     third.begin();
-    third.leave();
     expect([first.overtaken(), isFirstLatest()]).toEqual([true, false]);
+    third.leave();
+    expect([first.overtaken(), isFirstLatest()]).toEqual([false, false]);
   });
 });

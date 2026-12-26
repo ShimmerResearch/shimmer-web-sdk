@@ -530,6 +530,61 @@ describe('connections that wait to begin', () => {
   );
 });
 
+describe('disconnect() straight after a second connection to the same sensor', () => {
+  it.each(['connect', 'connectWithRetry'] as const)(
+    'closes the link, a port from before it all still opening: %s()',
+    async (how) => {
+      const [{ device, up }, usb] = [sensor(), usbPort({ openMs: 8000 })];
+      const v = client();
+      watch(v.connectSerial({ port: usb.port }));
+      await pass(50);
+      watch(v.connect({ device }));
+      await pass(6000);
+      expect(up()).toBe(true);
+      const second = watch(v[how]({ device }));
+      const off = watch(v.disconnect());
+      await pass(30_000);
+      expect([second(), off()]).toEqual([expect.stringMatching(CANCELLED), 'done']);
+      expect([up(), usb.state()]).toEqual([false, 'closed']);
+    },
+  );
+});
+
+describe('two clients on one sensor', () => {
+  const gaps = [0, 60, 180, 300, 540, 660].flatMap((at) => [5, 60, 200, 700].map((ms) => [at, ms]));
+  it.each(gaps)(
+    'the first connects though the second came after %i ms, for %i ms',
+    async (at, ms) => {
+      const { device } = sensor(15, 0, 3200);
+      const [one, two] = [client(), client()];
+      const first = watch(one.connectWithRetry({ device }));
+      await pass(at);
+      watch(two.connectWithRetry({ device }));
+      await pass(ms);
+      void two.disconnect();
+      await pass(200_000);
+      expect(first()).toBe('done');
+    },
+  );
+
+  it.each([20, 90, 105, 400])(
+    'the first leaves the link to the second, which came %i ms after it',
+    async (gapMs) => {
+      const { device, up } = sensor();
+      const [one, two] = [client(), client()];
+      const first = watch(one.connect({ device }));
+      await pass(gapMs);
+      const second = watch(two.connect({ device }));
+      await pass(3000);
+      expect([first(), second()]).toEqual(['done', 'done']);
+      void one.disconnect();
+      await pass(5000);
+      expect(up()).toBe(true);
+      expect(two.events).toEqual(['connected']);
+    },
+  );
+});
+
 describe('two connections over one injected transport', () => {
   it.each(['connect', 'connectSerial'] as const)(
     'leave it to the later one, with %s()',
@@ -696,6 +751,70 @@ describe('an application that calls disconnect() as it hears that its link is cl
     },
   );
 
+  // It hears that the sync failed only once the file is closed, by when the next one may be up.
+  it.each(
+    ['USB', 'the same sensor', 'another sensor'].flatMap((to) =>
+      [0, 20, 400, 1500].map((closeMs) => [to, closeMs] as const),
+    ),
+  )(
+    'goes on to %s all the same: a sync into a file fails, closed in %i ms',
+    async (to, closeMs) => {
+      const [one, two, usb] = [sensor(), sensor(), usbPort()];
+      const v = client();
+      watch(v.connectWithRetry({ device: one.device }));
+      await pass(1000);
+      const close = () => new Promise<void>((done) => setTimeout(done, closeMs));
+      const file = { createWritable: async () => ({ write: async () => {}, close }) };
+      const fileHandle = file as unknown as FileSystemFileHandle;
+      const tidied = watch(
+        v.transferLoggedData({ fileHandle, timeoutMs: 60_000 }).catch(() => v.disconnect()),
+      );
+      await pass(100);
+      const device = to === 'the same sensor' ? one.device : two.device;
+      const next = watch(
+        to === 'USB' ? v.connectSerial({ port: usb.port }) : v.connectWithRetry({ device }),
+      );
+      await pass(20_000);
+      expect([tidied(), next()]).toEqual(['done', 'done']);
+      const isUp = { USB: usb.state() === 'open', 'the same sensor': one.up() }[to] ?? two.up();
+      expect(isUp).toBe(true);
+    },
+  );
+
+  it('is heeded where a sync into a file fails, and the link is still up', async () => {
+    const { device, up } = sensor();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    const file = { createWritable: async () => ({ close: async () => {} }) };
+    const fileHandle = file as unknown as FileSystemFileHandle;
+    const tidied = watch(v.transferLoggedData({ fileHandle }).catch(() => v.disconnect()));
+    await pass(100);
+    const inner = v as unknown as { _abortSync(e: Error): void };
+    inner._abortSync(new Error('Too many CRC failures'));
+    await pass(10_000);
+    expect([tidied(), up()]).toEqual(['done', false]);
+    expect(v.events).toEqual(['connected', 'disconnected']);
+  });
+
+  it('is heeded where the next connection has failed by then', async () => {
+    const { device, s: answering } = sensor();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    answering.answers = false;
+    watch(v.readProductionConfig());
+    await pass(10);
+    const transport = new LoopbackTransport({});
+    transport.connect = () => Promise.reject(new Error('refused at once'));
+    const closed = vi.spyOn(transport, 'disconnect');
+    const next = watch(v.connect({ transport }).catch(() => v.disconnect()));
+    await pass(5000);
+    expect(next()).toBe('done');
+    expect(closed).toHaveBeenCalled();
+    expect(v.events).toEqual(['connected', 'disconnected']);
+  });
+
   it('is told that the link is closed only once it is', async () => {
     const { device, up } = sensor(400);
     const v = client();
@@ -814,6 +933,19 @@ describe("disconnect() from a 'disconnected' handler", () => {
     await pass(5000);
     expect(again()).toBe('done');
     expect(v.events).toEqual(['connected', 'disconnected', 'connected']);
+  });
+
+  it('that throws does not keep the client from another connection', async () => {
+    const [{ device }, usb] = [sensor(), usbPort()];
+    const v = client();
+    watch(v.connectSerial({ port: usb.port }));
+    await pass(1000);
+    v.on('disconnected', () => {
+      throw new Error('in the handler');
+    });
+    const next = watch(v.connectWithRetry({ device }));
+    await pass(5000);
+    expect(next()).toBe('done'); // and Vitest fails on an unhandled rejection
   });
 
   it('ends a connection that the handler has begun', async () => {
@@ -1097,8 +1229,9 @@ describe('a try that waits for the last link to end', () => {
 });
 
 /**
- * Of two connections asked for at once, Chrome can refuse one and make the other: seen once
- * on the bench (DEV-1878). It took 95 ms to refuse the second, and 101 ms to make the first.
+ * Of two connections asked for at once, just after a link was closed, Chrome refused the second
+ * and made the first in 7 of 28 runs on the bench (DEV-1878). In one of them the
+ * refusal came after 95 ms, and the first was made after 101 ms.
  */
 describe('two connections of which Chrome refuses one', () => {
   /** The page's `n`th `gatt.connect()` from now, the first being 1, is refused after `ms`. */
@@ -1225,17 +1358,80 @@ describe('two connections of which Chrome refuses one', () => {
     expect(up()).toBe(false);
   });
 
-  it('has nothing to do with a link that the page made itself', async () => {
-    const { device, drop, up } = sensor();
-    const v = client();
-    watch(v.connect({ device }));
-    await pass(1000);
-    drop();
-    void device.gatt!.connect();
-    await pass(1000);
-    void v.disconnect();
-    await pass(5000);
-    expect(up()).toBe(true);
+  // As a page does that updates the firmware without the helpers in dfu.ts.
+  describe('has nothing to do with a link that the page made itself', () => {
+    const update = (device: BluetoothDevice) => {
+      const setDfuMode = async () => (device.gatt!.disconnect(), null);
+      return setVerisenseDfuModeWithRetry({ setDfuMode, update: async () => {} }, device);
+    };
+    const another = async (device: BluetoothDevice) => {
+      const t = over(device);
+      await t.connect();
+      await t.disconnect();
+    };
+    const nothing = async () => {};
+    const befores = [
+      ['its own dropped', true, nothing],
+      ['its own dropped, and a firmware update waited for that', true, update],
+      ['a firmware update began', false, update],
+      ['another transport came and went', false, another],
+    ] as const;
+    it.each(befores)('after %s', async (_, drops, before) => {
+      const { device, drop, up } = sensor();
+      const v = client();
+      watch(v.connect({ device }));
+      await pass(1000);
+      if (drops) drop();
+      watch(before(device));
+      await pass(10_000);
+      expect(up()).toBe(false);
+      void device.gatt!.connect();
+      await pass(1000);
+      void v.disconnect();
+      await pass(5000);
+      expect(up()).toBe(true);
+    });
+
+    it('after one that a firmware update waited for, its own having been refused', async () => {
+      const { device, up } = sensor();
+      const t = over(device);
+      refuseNth(device, 1, 80);
+      const refused = watch(t.connect());
+      await pass(1000);
+      expect(refused()).toMatch(REFUSED);
+      watch(another(device));
+      await pass(1000);
+      watch(update(device)); // connects as it waits for the last link to end
+      await pass(10_000);
+      void device.gatt!.connect();
+      await pass(1000);
+      void t.disconnect();
+      await pass(5000);
+      expect(up()).toBe(true);
+    });
+
+    it.each(['none', 'one that dropped', 'one that it closed'])(
+      'as its own is refused, after %s',
+      async (last) => {
+        runOn('macOS'); // a closed link is not waited for there
+        const { device, drop, up } = sensor();
+        const v = client();
+        if (last !== 'none') {
+          watch(v.connect({ device }));
+          await pass(1000);
+          if (last === 'one that dropped') drop();
+          else void v.disconnect();
+          await pass(10_000);
+        }
+        refuseNth(device, 1, 120);
+        const refused = watch(v.connect({ device }));
+        await pass(1);
+        void device.gatt!.connect();
+        await pass(5000);
+        expect(refused()).toMatch(REFUSED);
+        expect(up()).toBe(true);
+      },
+    );
   });
 
   describe('for transports without a client', () => {
@@ -1265,6 +1461,28 @@ describe('two connections of which Chrome refuses one', () => {
       void a.disconnect();
       await pass(200);
       expect([one(), two()]).toEqual([ENDED, expect.stringMatching(REFUSED)]);
+      expect(up()).toBe(false);
+    });
+
+    it('nor after a connect() during a disconnect() of the same one', async () => {
+      const { device, up } = sensor(15);
+      const t = over(device);
+      watch(t.connect());
+      await pass(1000);
+      void t.disconnect();
+      const again = watch(t.connect());
+      await pass(10_000);
+      expect(again()).toBe('done');
+      void t.disconnect();
+      await pass(10_000);
+      refuseNth(device, 2, 80);
+      const [a, b] = [over(device), over(device)];
+      watch(a.connect());
+      watch(b.connect());
+      await pass(20);
+      void a.disconnect();
+      void b.disconnect();
+      await pass(20_000);
       expect(up()).toBe(false);
     });
 

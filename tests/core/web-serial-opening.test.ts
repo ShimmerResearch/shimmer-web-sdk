@@ -131,4 +131,19 @@ describe('connect() to a port that another transport has just had', () => {
     await pass(1000);
     expect(again()).toBe('The port is already open.');
   });
+
+  it('waits 20 s at most for one whose connect() was ended and hangs', async () => {
+    const usb = usbPort();
+    const setSignals = vi.spyOn(usb.port as SerialPort & { setSignals(): void }, 'setSignals');
+    setSignals.mockReturnValueOnce(new Promise(() => {}) as never);
+    const last = new WebSerialTransport({ port: usb.port });
+    watch(last.connect());
+    await pass(1000);
+    void last.disconnect();
+    const again = watch(new WebSerialTransport({ port: usb.port }).connect());
+    await pass(19_900);
+    expect(again()).toBeNull();
+    await pass(1000);
+    expect([again(), usb.state()]).toEqual(['done', 'open']);
+  });
 });
