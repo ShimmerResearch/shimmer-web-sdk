@@ -181,6 +181,13 @@ is off is not tried again: Chrome on Windows refuses that after about 8 s, in th
 same words. A drop before `connected` is not announced as `disconnected`: the
 rejected `connect()` reports it.
 
+Of the calls that connect or disconnect one client, the latest counts. It ends a
+connection that is still being made, which fails with "Connect cancelled", and a
+connection begun while a `disconnect()` runs waits for that first. Going from
+USB to Bluetooth or back closes the last link by itself. Before you connect to
+another sensor over Bluetooth, call `disconnect()`: the first one's link stays
+open otherwise.
+
 `startStreaming()` and `writeOperationalConfig()` can take a few seconds. The
 firmware acknowledges both only once the sensors are up, which on a Pulse+ has
 taken up to 3.8 s. The SDK waits 10 s for it.

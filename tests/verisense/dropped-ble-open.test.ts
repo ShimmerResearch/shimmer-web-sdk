@@ -1,53 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebBluetoothTransport } from '../../src/core/transport/WebBluetoothTransport.js';
 import { VerisenseBleDevice } from '../../src/devices/verisense/VerisenseClient.js';
-import { ASM_COMMAND, NUS_TX, type AsmProperty } from '../../src/devices/verisense/constants.js';
+import { ASM_COMMAND, type AsmProperty } from '../../src/devices/verisense/constants.js';
 import {
   setVerisenseDfuModeWithRetry,
   updateVerisenseDfuImageWithRetry,
   type SecureDfuLike,
 } from '../../src/devices/verisense/dfu.js';
 import { buildMessage } from '../../src/devices/verisense/protocol.js';
-import { fakeChromeOnWindows, runOn, type FakeChromeOptions } from '../core/fakeChromeOnWindows.js';
+import { linkClosing } from '../../src/core/transport/heldLink.js';
+import { fakeChromeOnWindows, runOn } from '../core/fakeChromeOnWindows.js';
+import { ERASED, pass, verisense, watch } from './fakeVerisense.js';
 
 /*
  * DEV-1844, through the clients that retry: connectWithRetry(), and the two DFU
  * helpers, whose connections Nordic's library makes on the same device.
  */
-
-const ERASED = new Uint8Array(56).fill(0xff);
-
-/** A Verisense that answers the bootstrap's reads, its configurations erased. */
-function verisense(opts: FakeChromeOptions = {}) {
-  const fake = fakeChromeOnWindows({
-    answer: (bytes) =>
-      (bytes[0] & 0xf0) === ASM_COMMAND.READ
-        ? buildMessage(ASM_COMMAND.RESPONSE, (bytes[0] & 0x0f) as AsmProperty, ERASED)
-        : null,
-    ...opts,
-  });
-  // Found by its real UUIDs here.
-  const { gatt } = fake.device;
-  const find = gatt!.getPrimaryService.bind(gatt);
-  gatt!.getPrimaryService = async (uuid) => {
-    await find(uuid);
-    return {
-      getCharacteristic: async (c: string) => (c === NUS_TX ? fake.writeChar : fake.notifyChar),
-    } as unknown as BluetoothRemoteGATTService;
-  };
-  return fake;
-}
-
-function watch(work: Promise<unknown>): () => string | null {
-  let outcome: string | null = null;
-  work.then(
-    () => (outcome = 'done'),
-    (e: Error) => (outcome = e.message),
-  );
-  return () => outcome;
-}
-
-const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -556,7 +524,7 @@ describe('VerisenseBleDevice where a new connection meets an old one', () => {
     await pass(4000);
     writeChar.writeValue = writeChar.writeValueWithoutResponse = answering;
     const second = watch(v.connectWithRetry({ device }));
-    await pass(2000);
+    await pass(6000); // 1 s, and the link's end
     expect(second()).toBe('done');
   });
 
@@ -801,4 +769,26 @@ describe('the DFU helpers, when a later connect() has taken over', () => {
       expect(device.gatt!.connected).toBe(true);
     },
   );
+});
+
+describe('the DFU helpers, on a device whose link a client is still closing (DEV-1878)', () => {
+  const image = { initData: new ArrayBuffer(1), imageData: new ArrayBuffer(1) };
+  it.each(['setDfuMode', 'update'] as const)('wait for that before %s()', async (step) => {
+    const { device } = fakeChromeOnWindows({ drops: 0 });
+    let closed!: () => void;
+    linkClosing(device, new Promise<void>((resolve) => (closed = resolve)));
+    const dfu = { setDfuMode: vi.fn(async () => null), update: vi.fn(async () => {}) };
+    const lib = dfu as unknown as SecureDfuLike;
+    const work = watch(
+      step === 'setDfuMode'
+        ? setVerisenseDfuModeWithRetry(lib, device)
+        : updateVerisenseDfuImageWithRetry(lib, device, image as never),
+    );
+    await pass(500);
+    expect(dfu[step]).not.toHaveBeenCalled();
+    closed();
+    await pass(10_000);
+    expect(dfu[step]).toHaveBeenCalledTimes(1);
+    expect(work()).toBe('done');
+  });
 });
