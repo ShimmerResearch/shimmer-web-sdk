@@ -123,6 +123,8 @@ interface DeviceLink {
   waiting: Set<number>;
   /** The latest that has begun, by its number. */
   begun: number;
+  /** Those that have begun and still want a link, or have one. */
+  live: Set<number>;
   lettingGo: Promise<void> | null;
   /** While a link is being closed: see {@link linkClosing}. */
   closing: Promise<void> | null;
@@ -148,6 +150,7 @@ function linkOf(device: BluetoothDevice): DeviceLink {
       comers: 0,
       waiting: new Set(),
       begun: 0,
+      live: new Set(),
       lettingGo: null,
       closing: null,
       dropped: false,
@@ -184,7 +187,10 @@ export interface Turn {
    * link of the one after it.
    */
   begin(): () => boolean;
-  /** Say that the try was given up on. One that never began then counts for nothing. */
+  /**
+   * Say that the try wants no link any more: it was given up on, or failed, or its link is
+   * closed or lost. One that never began then counts for nothing.
+   */
   leave(): void;
   /** Whether a later try has come, and has begun or still waits to. */
   overtaken(): boolean;
@@ -204,9 +210,13 @@ export function comeTo(device: BluetoothDevice): Turn {
     begin() {
       link.waiting.delete(n);
       link.begun = Math.max(link.begun, n);
+      link.live.add(n);
       return () => link.begun === n;
     },
-    leave: () => void link.waiting.delete(n),
+    leave() {
+      link.waiting.delete(n);
+      link.live.delete(n);
+    },
     overtaken: () => Math.max(link.begun, ...link.waiting) > n,
   };
 }
@@ -274,6 +284,17 @@ export function closeLink(device: BluetoothDevice, ending: 'let go' | 'closed' =
     if (ending === 'let go') link.letGoAt = Date.now();
   }
   gatt.disconnect();
+}
+
+/**
+ * Close a link to `device` that no try wants, for one that is over. Of two connections asked
+ * for at once, Chrome can refuse one and make the other (seen on the bench). If the one it
+ * made was given up on, it has left its link to the one that was refused.
+ */
+export function closeIfUnwanted(device: BluetoothDevice): void {
+  const link = linkOf(device);
+  // The letting go makes a connection of its own, and closes it.
+  if (!link.live.size && !link.lettingGo) closeLink(device);
 }
 
 /**

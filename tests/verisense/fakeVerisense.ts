@@ -13,7 +13,7 @@ export const erased = (bytes: Uint8Array): Uint8Array | null =>
 
 /** A Verisense in reach of Chrome on Windows, answering with {@link erased}. */
 export function verisense(opts: FakeChromeOptions = {}) {
-  const fake = fakeChromeOnWindows({ answer: erased, ...opts });
+  const fake = fakeChromeOnWindows(Object.assign(opts, { answer: opts.answer ?? erased }));
   // Found by its real UUIDs here.
   const { gatt } = fake.device;
   const find = gatt!.getPrimaryService.bind(gatt);

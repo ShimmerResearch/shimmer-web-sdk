@@ -1,6 +1,7 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
 import { atMost } from '../atMost.js';
 import {
+  closeIfUnwanted,
   closeLink,
   comeTo,
   connectGatt,
@@ -178,6 +179,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private readonly _openings = new Set<Opening>();
   /** The last connect()'s, from when it has a device. */
   private _turn: Turn | null = null;
+  /** Every connect()'s that still wants a link, or has one. */
+  private readonly _turns = new Set<Turn>();
   /** The link was lost, or the last `connect()` left it to be let go of, or to a later
    * try: whatever connection the page has now is not this transport's to close. */
   private _linkGivenUp = false;
@@ -274,12 +277,20 @@ export class WebBluetoothTransport implements ShimmerTransport {
 
     const device = this._device;
     const turn = (this._turn = comeTo(device));
+    this._turns.add(turn);
     try {
-      await Promise.race([opening.whenEnded, turn.whenFree]);
+      await this._takeTurn(device, opening, turn);
     } catch (e) {
+      this._turns.delete(turn);
       turn.leave();
+      // A connect() that this one overtook can have made a link all the same.
+      if (opening.ended || this._linkGivenUp) closeIfUnwanted(device);
       throw e;
     }
+  }
+
+  private async _takeTurn(device: BluetoothDevice, opening: Opening, turn: Turn): Promise<void> {
+    await Promise.race([opening.whenEnded, turn.whenFree]);
     const isLatestTry = turn.begin();
     opening.begun = true;
     opening.overtaken = () => !isLatestTry();
@@ -324,11 +335,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
         throw e;
       },
     );
-    if (opening.ended) {
-      // Connected after disconnect(), which had no link to close.
-      if (isLatestTry()) closeLink(device);
-      return opening.whenEnded;
-    }
+    // Connected after disconnect(), which had no link to close: connect() does it.
+    if (opening.ended) return opening.whenEnded;
     this._linkGivenUp = false;
     this._server = server;
     this._service = await this._findService(
@@ -457,11 +465,24 @@ export class WebBluetoothTransport implements ShimmerTransport {
     return this._turn?.overtaken() ?? false;
   }
 
+  /**
+   * Leave the link to a later connection to the device: {@link disconnect} then closes it only
+   * if that one does not want it any more.
+   */
+  leaveLink(): void {
+    this._linkGivenUp = true;
+  }
+
   /** Close the link. That takes some milliseconds, or up to 1 s where the link is stuck. */
   async disconnect(): Promise<void> {
     const closed = this._close();
     if (this._device) linkClosing(this._device, closed);
     await closed;
+  }
+
+  private _leave(): void {
+    this._turns.forEach((turn) => turn.leave());
+    this._turns.clear();
   }
 
   private async _close(): Promise<void> {
@@ -489,7 +510,12 @@ export class WebBluetoothTransport implements ShimmerTransport {
       );
       this._rxFlowChar?.removeEventListener('characteristicvaluechanged', this._onFlowChanged);
       this._device?.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
-      if (isOurs() && this._device) closeLink(this._device);
+      this._leave();
+      if (this._device) {
+        if (isOurs()) closeLink(this._device);
+        // Left to a later connect(), which can have been refused, or given up on.
+        else if (this.overtaken) closeIfUnwanted(this._device);
+      }
     } finally {
       this._server = null;
       this._service = null;
@@ -582,6 +608,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
       if (this._service) linkDropped(this._device);
       if (!this._device.gatt?.connected) this._linkGivenUp = true;
       this._device.removeEventListener('gattserverdisconnected', this._onGattServerDisconnected);
+      if (!this._opening) this._leave();
     }
     for (const cb of this._disconnectCbs) {
       try {

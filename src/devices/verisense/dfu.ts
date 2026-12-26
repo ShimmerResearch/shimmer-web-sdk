@@ -366,6 +366,8 @@ export async function updateVerisenseDfuImageWithRetry(
       options.onRetry?.({ stage: 'update', attemptsRemaining, attemptLabel, error });
       options.onStatus?.(`Reconnecting to bootloader (${attemptLabel})...`);
       await delay(retryDelayMs);
+    } finally {
+      turn.leave();
     }
   }
 }
@@ -413,6 +415,8 @@ export async function setVerisenseDfuModeWithRetry(
       // that dropped is being let go of already.
       if (!dropped) closeLink(device);
       await delay(retryDelayMs);
+    } finally {
+      turn.leave();
     }
   }
 }

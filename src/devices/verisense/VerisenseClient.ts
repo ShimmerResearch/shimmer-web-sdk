@@ -175,7 +175,7 @@ function msblAscii(img: Uint8Array, off: number, len: number): string {
 
 /** Whether a later connection, another client's or a DFU among them, has come to use the device
  * that `transport` does. */
-const isOvertaken = (transport: ShimmerTransport | null): boolean =>
+const isOvertaken = (transport: ShimmerTransport | null): transport is WebBluetoothTransport =>
   transport instanceof WebBluetoothTransport && transport.overtaken;
 
 // ---------------------------------------------------------------------------
@@ -492,12 +492,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
   /**
    * What a connection fails with that another call has ended. Its link is closed by that call
-   * where that is disconnect(), and here where a later connection has replaced it, unless that
-   * one or another client has come to use the device: the link is theirs then.
+   * where that is disconnect(), and here where a later connection has replaced it. If that one
+   * or another client has come to use the device, the link is theirs.
    */
   private async _cancelled(transport: ShimmerTransport | null, cause: unknown): Promise<Error> {
-    const inUse = transport === this._transport || isOvertaken(transport);
-    if (transport && !inUse) await this._shut(transport);
+    if (transport && transport !== this._transport) {
+      if (isOvertaken(transport)) transport.leaveLink();
+      await this._shut(transport);
+    }
     return new Error(CONNECT_CANCELLED_MESSAGE, { cause });
   }
 

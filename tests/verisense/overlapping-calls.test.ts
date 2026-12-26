@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LoopbackTransport } from '../../src/core/transport/LoopbackTransport.js';
 import { WebBluetoothTransport } from '../../src/core/transport/WebBluetoothTransport.js';
 import { VerisenseBleDevice } from '../../src/devices/verisense/VerisenseClient.js';
-import { runOn } from '../core/fakeChromeOnWindows.js';
+import { type FakeChromeOptions, runOn } from '../core/fakeChromeOnWindows.js';
 import { NUS_RX, NUS_SERVICE, NUS_TX } from '../../src/devices/verisense/constants.js';
+import {
+  setVerisenseDfuModeWithRetry,
+  updateVerisenseDfuImageWithRetry,
+} from '../../src/devices/verisense/dfu.js';
 import { erased, pass, usbPort, verisense, watch } from './fakeVerisense.js';
 
 /*
@@ -18,15 +22,18 @@ const CANCELLED = /Connect cancelled/;
  * `drops`, how many of its connections drop as they open. */
 function sensor(stopMs = 5, drops = 0, releaseMs = 3500) {
   const s = { answers: true };
-  const fake = verisense({
+  const options: FakeChromeOptions = {
     ...{ drops, releaseMs, connectMs: 100, findMs: 500 },
     answer: (bytes) => (s.answers ? erased(bytes) : null),
-  });
+  };
+  const fake = verisense(options);
   fake.notifyChar.stopNotifications = async () => {
     if (stopMs) await new Promise((done) => setTimeout(done, stopMs));
     return undefined;
   };
-  return { ...fake, s, up: () => fake.device.gatt!.connected };
+  /** From now on a link that is about to end takes `ms` to join. */
+  const slowToJoin = (ms: number) => void (options.endingConnectMs = ms);
+  return { ...fake, s, slowToJoin, up: () => fake.device.gatt!.connected };
 }
 
 function client() {
@@ -975,12 +982,12 @@ describe('connectSerial()', () => {
   });
 });
 
-describe('one Bluetooth transport', () => {
-  const over = (device: BluetoothDevice) =>
-    new WebBluetoothTransport({
-      ...{ serviceUUID: NUS_SERVICE, writeCharUUID: NUS_TX, notifyCharUUID: NUS_RX, device },
-    });
+const over = (device: BluetoothDevice) =>
+  new WebBluetoothTransport({
+    ...{ serviceUUID: NUS_SERVICE, writeCharUUID: NUS_TX, notifyCharUUID: NUS_RX, device },
+  });
 
+describe('one Bluetooth transport', () => {
   it('is connected again by a connect() during its disconnect(), and hears of a drop', async () => {
     const { device, drop } = sensor(900);
     const t = over(device);
@@ -1087,4 +1094,194 @@ describe('a try that waits for the last link to end', () => {
       expect(up()).toBe(false);
     },
   );
+});
+
+/**
+ * Of two connections asked for at once, Chrome can refuse one and make the other: seen once
+ * on the bench (DEV-1878). It took 95 ms to refuse the second, and 101 ms to make the first.
+ */
+describe('two connections of which Chrome refuses one', () => {
+  /** The page's `n`th `gatt.connect()` from now, the first being 1, is refused after `ms`. */
+  function refuseNth(device: BluetoothDevice, n: number, ms: number): void {
+    const gatt = device.gatt!;
+    const connect = gatt.connect.bind(gatt);
+    let calls = 0;
+    gatt.connect = async () => {
+      if (++calls !== n) return connect();
+      await new Promise((done) => setTimeout(done, ms));
+      const e = new Error('Connection Error: Connection attempt failed.');
+      throw Object.assign(e, { name: 'NetworkError' });
+    };
+  }
+  const GIVEN_UP = expect.stringMatching(CANCELLED);
+  const EACH = [
+    { n: 1, ms: 80 },
+    { n: 1, ms: 120 },
+    { n: 2, ms: 80 },
+    { n: 2, ms: 120 },
+  ];
+
+  it.each(EACH)('leaves no link once both are given up on: number $n, in $ms ms', async (o) => {
+    const { device, up } = sensor();
+    refuseNth(device, o.n, o.ms);
+    const v = client();
+    const [one, two] = [watch(v.connect({ device })), watch(v.connect({ device }))];
+    await pass(20);
+    const off = watch(v.disconnect());
+    await pass(200);
+    expect([one(), two(), off()]).toEqual([GIVEN_UP, GIVEN_UP, 'done']);
+    expect(up()).toBe(false);
+    await pass(100_000);
+    expect(up()).toBe(false);
+  });
+
+  it.each(EACH)('nor where a link was being closed: number $n, in $ms ms', async (o) => {
+    const { device, up, slowToJoin } = sensor();
+    const v = client();
+    watch(v.connect({ device }));
+    await pass(1000);
+    slowToJoin(100);
+    refuseNth(device, o.n, o.ms);
+    void v.disconnect();
+    const one = watch(v.connectWithRetry({ device }));
+    await pass(20);
+    const two = watch(v.connectWithRetry({ device }));
+    await pass(20);
+    void v.disconnect();
+    await pass(200);
+    expect([one(), two()]).toEqual([GIVEN_UP, GIVEN_UP]);
+    expect(up()).toBe(false);
+  });
+
+  it.each(EACH)('leaves no link of a client that gave up: number $n, in $ms ms', async (o) => {
+    const { device, up } = sensor();
+    refuseNth(device, o.n, o.ms);
+    const [a, b] = [client(), client()];
+    const [one, two] = [watch(a.connect({ device })), watch(b.connect({ device }))];
+    await pass(20);
+    void a.disconnect();
+    void b.disconnect();
+    await pass(100_000);
+    expect([one(), two()]).toEqual([GIVEN_UP, GIVEN_UP]);
+    expect(up()).toBe(false);
+  });
+
+  it.each([80, 120])("leaves another client's link alone, in %i ms", async (ms) => {
+    const { device, up } = sensor();
+    refuseNth(device, 2, ms);
+    const [a, b] = [client(), client()];
+    const [one, two] = [watch(a.connect({ device })), watch(b.connect({ device }))];
+    await pass(5000);
+    expect(one()).toBe('done');
+    expect(two()).toMatch(/Connection attempt failed/);
+    expect(up()).toBe(true);
+    void b.disconnect();
+    await pass(5000);
+    expect(up()).toBe(true);
+  });
+
+  it.each(EACH)('connects where the second is not given up on: number $n, in $ms ms', async (o) => {
+    const { device, up } = sensor();
+    refuseNth(device, o.n, o.ms);
+    const v = client();
+    const one = watch(v.connectWithRetry({ device }));
+    const two = watch(v.connectWithRetry({ device }));
+    await pass(60_000);
+    expect([one(), two()]).toEqual([GIVEN_UP, 'done']);
+    expect(up()).toBe(true);
+    void v.disconnect();
+    await pass(10_000);
+    expect(up()).toBe(false);
+  });
+
+  it.each([40, 80, 120])('leaves no link where the second fails, in %i ms', async (ms) => {
+    const { device, up } = sensor();
+    refuseNth(device, 2, ms);
+    const v = client();
+    const one = watch(v.connect({ device }));
+    await pass(10);
+    const two = watch(v.connect({ device }));
+    await pass(5000);
+    expect([one(), two()]).toEqual([GIVEN_UP, expect.stringMatching(REFUSED)]);
+    expect(up()).toBe(false);
+  });
+
+  it('leaves no link after a firmware update of the device either', async () => {
+    const { device, up } = sensor();
+    const done = async () => device.gatt!.disconnect();
+    const image = { initData: new ArrayBuffer(1), imageData: new ArrayBuffer(1) };
+    const dfu = { setDfuMode: async () => (await done(), null), update: done };
+    watch(setVerisenseDfuModeWithRetry(dfu, device));
+    watch(updateVerisenseDfuImageWithRetry(dfu, device, image));
+    await pass(5000);
+    refuseNth(device, 2, 80);
+    const v = client();
+    watch(v.connect({ device }));
+    await pass(10);
+    watch(v.connect({ device }));
+    await pass(20);
+    void v.disconnect();
+    await pass(5000);
+    expect(up()).toBe(false);
+  });
+
+  it('has nothing to do with a link that the page made itself', async () => {
+    const { device, drop, up } = sensor();
+    const v = client();
+    watch(v.connect({ device }));
+    await pass(1000);
+    drop();
+    void device.gatt!.connect();
+    await pass(1000);
+    void v.disconnect();
+    await pass(5000);
+    expect(up()).toBe(true);
+  });
+
+  describe('for transports without a client', () => {
+    const ENDED = expect.stringMatching(/disconnected while it was connecting/);
+
+    it.each(EACH)('leaves no link once both are ended: number $n, in $ms ms', async (o) => {
+      const { device, up } = sensor();
+      refuseNth(device, o.n, o.ms);
+      const [a, b] = [over(device), over(device)];
+      const [one, two] = [watch(a.connect()), watch(b.connect())];
+      await pass(20);
+      void a.disconnect();
+      void b.disconnect();
+      await pass(200);
+      const all = [ENDED, ENDED];
+      all[o.n - 1] = expect.stringMatching(REFUSED);
+      expect([one(), two()]).toEqual(all);
+      expect(up()).toBe(false);
+    });
+
+    it.each([80, 120])('nor where only the first is, in %i ms', async (ms) => {
+      const { device, up } = sensor();
+      refuseNth(device, 2, ms);
+      const [a, b] = [over(device), over(device)];
+      const [one, two] = [watch(a.connect()), watch(b.connect())];
+      await pass(20);
+      void a.disconnect();
+      await pass(200);
+      expect([one(), two()]).toEqual([ENDED, expect.stringMatching(REFUSED)]);
+      expect(up()).toBe(false);
+    });
+
+    it('nor after an earlier one lost its link', async () => {
+      const { device, drop, up } = sensor();
+      watch(over(device).connect());
+      await pass(1000);
+      drop();
+      refuseNth(device, 2, 80);
+      const [a, b] = [over(device), over(device)];
+      watch(a.connect());
+      watch(b.connect());
+      await pass(20);
+      void a.disconnect();
+      void b.disconnect();
+      await pass(200);
+      expect(up()).toBe(false);
+    });
+  });
 });
