@@ -16,10 +16,10 @@ const CANCELLED = /Connect cancelled/;
 
 /** One in reach. `stopMs` is how long its notifications take to stop, as the link is closed;
  * `drops`, how many of its connections drop as they open. */
-function sensor(stopMs = 5, drops = 0) {
+function sensor(stopMs = 5, drops = 0, releaseMs = 3500) {
   const s = { answers: true };
   const fake = verisense({
-    ...{ drops, connectMs: 100, findMs: 500 },
+    ...{ drops, releaseMs, connectMs: 100, findMs: 500 },
     answer: (bytes) => (s.answers ? erased(bytes) : null),
   });
   fake.notifyChar.stopNotifications = async () => {
@@ -344,6 +344,185 @@ describe('a connection that another one on the client replaces', () => {
   });
 });
 
+describe('a connection that pairs, replaced by one to the same device', () => {
+  it.each(['given', 'chosen'])('keeps its link for that (the device is %s)', async (how) => {
+    const { device } = sensor();
+    const close = vi.spyOn(device.gatt!, 'disconnect');
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      bluetooth: { requestDevice: () => new Promise((d) => setTimeout(d, 100, device)) },
+    });
+    const v = client();
+    const first = watch(v.connectWithRetry({ device }));
+    await pass(300);
+    const second = watch(v.connectWithRetry(how === 'given' ? { device } : {}));
+    await pass(5000);
+    expect(first()).toMatch(CANCELLED);
+    expect(second()).toBe('done');
+    expect(close).not.toHaveBeenCalled();
+  });
+});
+
+describe('disconnect() while the user chooses the device of a second connection', () => {
+  it('closes the link that the first one is opening', async () => {
+    const { device, up } = sensor();
+    const bluetooth = { requestDevice: () => new Promise((d) => setTimeout(d, 1000, device)) };
+    vi.stubGlobal('navigator', { ...navigator, bluetooth });
+    const v = client();
+    const first = watch(v.connectWithRetry({ device }));
+    await pass(300);
+    expect(up()).toBe(true);
+    const second = watch(v.connectWithRetry({}));
+    await pass(100);
+    void v.disconnect();
+    await pass(50);
+    expect(up()).toBe(false);
+    await pass(20_000);
+    expect([first(), second(), up()]).toEqual([
+      expect.stringMatching(CANCELLED),
+      expect.stringMatching(CANCELLED),
+      false,
+    ]);
+  });
+});
+
+describe('a connection that is up while one it replaced still opens', () => {
+  it('is told to have dropped', async () => {
+    const stuck = Object.assign(serial(), { connect: () => new Promise<void>(() => {}) });
+    const { device, drop } = sensor();
+    const v = client();
+    watch(v.connect({ transport: stuck }));
+    await pass(100);
+    const next = watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    expect(next()).toBe('done');
+    drop();
+    expect(v.events).toEqual(['connected', 'disconnected']);
+  });
+});
+
+describe('two disconnect() calls', () => {
+  it.each([1, 100, 800])(
+    '%i ms apart both end before the next connection begins',
+    async (gapMs) => {
+      const { device, up } = sensor(900);
+      const v = client();
+      watch(v.connectWithRetry({ device }));
+      await pass(1000);
+      void v.disconnect();
+      await pass(gapMs);
+      void v.disconnect();
+      const again = watch(v.connectWithRetry({ device }));
+      await pass(20_000);
+      expect(again()).toBe('done');
+      expect(up()).toBe(true);
+      expect(v.device).toBe(device);
+      expect(v.events[v.events.length - 1]).toBe('connected');
+    },
+  );
+
+  it.each([0, 3, 5, 6])(
+    'at once, on USB, both end before one %i ms later begins',
+    async (gapMs) => {
+      const { device, up } = sensor();
+      const v = client();
+      watch(v.connectSerial({ port: usbPort().port }));
+      await pass(1000);
+      void v.disconnect();
+      void v.disconnect();
+      if (gapMs) await pass(gapMs);
+      const next = watch(v.connectWithRetry({ device }));
+      await pass(5000);
+      expect(next()).toBe('done');
+      expect([up(), v.device]).toEqual([true, device]);
+    },
+  );
+});
+
+describe('connections that wait to begin', () => {
+  it('leave no link where disconnect() ends them, while a link that dropped is let go of', async () => {
+    const { device, up } = sensor(5, 1);
+    const v = client();
+    const first = watch(v.connectWithRetry({ device }));
+    await pass(500);
+    const second = watch(v.connectWithRetry({ device }));
+    await pass(50);
+    void v.disconnect();
+    await pass(60_000);
+    expect([first(), second()]).toEqual([
+      expect.stringMatching(CANCELLED),
+      expect.stringMatching(CANCELLED),
+    ]);
+    expect(up()).toBe(false);
+  });
+
+  it('leave no link where disconnect() ends them, while another client closes its own', async () => {
+    const { device, up } = sensor(400);
+    const [other, v] = [client(), client()];
+    watch(other.connectWithRetry({ device }));
+    await pass(1000);
+    void other.disconnect();
+    const first = watch(v.connectWithRetry({ device }));
+    await pass(50);
+    const second = watch(v.connectWithRetry({ device }));
+    await pass(50);
+    void v.disconnect();
+    await pass(60_000);
+    expect([first(), second()]).toEqual([
+      expect.stringMatching(CANCELLED),
+      expect.stringMatching(CANCELLED),
+    ]);
+    expect(up()).toBe(false);
+  });
+
+  it('leave the device to the latest, whichever of them begins last', async () => {
+    const { device, up } = sensor(900);
+    const [other, v] = [client(), client()];
+    watch(other.connectWithRetry({ device }));
+    await pass(1000);
+    void other.disconnect();
+    await pass(10);
+    for (let k = 0; k < 2; k++) {
+      watch(v.connectWithRetry({ device }));
+      await pass(10);
+    }
+    void v.disconnect();
+    await pass(10);
+    const last = watch(v.connectWithRetry({ device }));
+    await pass(60_000);
+    expect(last()).toBe('done');
+    expect(up()).toBe(true);
+    void v.disconnect();
+    await pass(10_000);
+    expect(up()).toBe(false);
+  });
+
+  it.each(['another connection', 'disconnect()'])(
+    'for a link that takes a minute to end, stop at once for %s',
+    async (by) => {
+      const [one, two] = [sensor(5, 0, 57_000), sensor()];
+      const v = client();
+      watch(v.connectWithRetry({ device: one.device }));
+      await pass(1000);
+      void v.disconnect();
+      await pass(100);
+      const waits = watch(v.connectWithRetry({ device: one.device }));
+      await pass(1000);
+      if (by === 'disconnect()') void v.disconnect();
+      else watch(v.connectWithRetry({ device: two.device }));
+      await pass(200);
+      expect(waits()).toMatch(CANCELLED);
+      let up = false;
+      for (let s = 0; s < 120; s++) {
+        await pass(1000);
+        up ||= one.up();
+      }
+      expect(up).toBe(false);
+      expect(two.up()).toBe(by !== 'disconnect()');
+    },
+  );
+});
+
 describe('two connections over one injected transport', () => {
   it.each(['connect', 'connectSerial'] as const)(
     'leave it to the later one, with %s()',
@@ -354,6 +533,7 @@ describe('two connections over one injected transport', () => {
         await new Promise((done) => setTimeout(done, 100));
         await open();
       };
+      const close = vi.spyOn(transport, 'disconnect');
       const v = client();
       const first = watch(v[method]({ transport }));
       await pass(50);
@@ -362,6 +542,8 @@ describe('two connections over one injected transport', () => {
       expect(first()).toMatch(CANCELLED);
       expect(second()).toBe('done');
       expect(transport.connected).toBe(true);
+      // connectSerial() closes the port that is still opening, before it opens its own.
+      expect(close).toHaveBeenCalledTimes(method === 'connect' ? 0 : 1);
       expect(v.events).toEqual(['connected']);
     },
   );
@@ -442,6 +624,171 @@ describe('a client whose port is still opening', () => {
   });
 });
 
+describe('an application that calls disconnect() as it hears that its link is closed', () => {
+  type Hears = 'disconnected' | 'streaming' | 'a sync fails' | 'a request fails';
+  /** Has `v` call disconnect() once, as it hears of that. */
+  function tidiesUp(v: ReturnType<typeof client>, hears: Hears, steps = 0) {
+    let calls = 0;
+    const tidy = async () => {
+      for (let k = 0; k < steps; k++) await null;
+      if (calls++ === 0) void v.disconnect();
+    };
+    const inner = v as unknown as { _mode: string };
+    if (hears === 'disconnected') v.on('disconnected', () => void tidy());
+    if (hears === 'streaming') {
+      inner._mode = 'streaming';
+      v.on('streaming', () => void tidy());
+    }
+    if (hears === 'a sync fails') v.transferLoggedData({ timeoutMs: 60_000 }).catch(tidy);
+    if (hears === 'a request fails') v.readProductionConfig().catch(tidy);
+    return () => calls;
+  }
+
+  const hears: Hears[] = ['disconnected', 'streaming', 'a sync fails', 'a request fails'];
+  const cases = ['USB', 'Bluetooth'].flatMap((to) =>
+    hears.flatMap((h) => [0, 1, 10].map((steps) => [to, h, steps] as const)),
+  );
+  it.each(cases)('goes to %s all the same: %s, %i steps on', async (to, h, steps) => {
+    const ble = sensor();
+    const usb = usbPort();
+    const v = client();
+    const go = (where: string) =>
+      where === 'USB'
+        ? v.connectSerial({ port: usb.port })
+        : v.connectWithRetry({ device: ble.device });
+    watch(go(to === 'USB' ? 'Bluetooth' : 'USB'));
+    await pass(1000);
+    const open = usb.port.writable;
+    // Nothing answers the request that is to fail.
+    ble.s.answers = false;
+    if (open) Object.assign(usb.port, { writable: new WritableStream() });
+    const calls = tidiesUp(v, h, steps);
+    await pass(10);
+    ble.s.answers = true;
+    const next = watch(go(to));
+    await pass(20_000);
+    expect(calls()).toBe(1);
+    expect(next()).toBe('done');
+    expect([ble.up(), usb.state()]).toEqual(to === 'USB' ? [false, 'open'] : [true, 'closed']);
+    expect(v.events).toEqual(['connected', 'disconnected', 'connected']);
+  });
+
+  it.each(['a sync fails', 'a request fails'] as const)(
+    'goes on to another sensor all the same: %s',
+    async (h) => {
+      const [one, two] = [sensor(), sensor()];
+      const v = client();
+      watch(v.connectWithRetry({ device: one.device }));
+      await pass(1000);
+      one.s.answers = false;
+      const calls = tidiesUp(v, h);
+      await pass(10);
+      const next = watch(v.connectWithRetry({ device: two.device }));
+      await pass(20_000);
+      expect([calls(), next(), two.up()]).toEqual([1, 'done', true]);
+    },
+  );
+
+  it('is told that the link is closed only once it is', async () => {
+    const { device, up } = sensor(400);
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    (v as unknown as { _mode: string })._mode = 'streaming';
+    const open: boolean[] = [];
+    v.on('streaming', () => void v.disconnect().then(() => open.push(up())));
+    watch(v.connectSerial({ port: usbPort().port }));
+    await pass(5000);
+    expect(open).toEqual([false]);
+  });
+
+  it('is heeded where it is not the client that closes the link', async () => {
+    const { device, up } = sensor();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    (v as unknown as { _mode: string })._mode = 'streaming';
+    v.on('streaming', () => void v.disconnect());
+    void v.stopStreaming();
+    await pass(1000);
+    expect(up()).toBe(false);
+  });
+
+  it('is heeded where the caller goes on to it, with a request still waiting', async () => {
+    const { device, s } = sensor();
+    const usb = usbPort();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    s.answers = false;
+    v.readProductionConfig().catch(() => {});
+    const next = watch(v.connectSerial({ port: usb.port }));
+    void v.disconnect();
+    await pass(5000);
+    expect(next()).toMatch(CANCELLED);
+    expect(usb.state()).toBe('closed');
+  });
+
+  it('ends the next link with a disconnect() once that is connected, however soon', async () => {
+    const two = serial();
+    const closed = vi.spyOn(two, 'disconnect');
+    const v = client();
+    await v.connectSerial({ transport: serial() });
+    v.on('connected', () => void v.disconnect());
+    const next = watch(v.connect({ transport: two }));
+    await pass(5000);
+    expect(next()).toMatch(CANCELLED);
+    expect(closed).toHaveBeenCalled();
+    expect(v.events).toEqual(['connected', 'disconnected', 'connected', 'disconnected']);
+  });
+
+  it.each([0, 1, 5, 20])('ends the switch with a disconnect() %i ms after it', async (gapMs) => {
+    const { device, up } = sensor();
+    const usb = usbPort();
+    const v = client();
+    watch(v.connectSerial({ port: usb.port }));
+    await pass(1000);
+    const next = watch(v.connectWithRetry({ device }));
+    if (gapMs) await pass(gapMs);
+    void v.disconnect();
+    await pass(20_000);
+    expect(next()).toMatch(CANCELLED);
+    expect([up(), usb.state()]).toEqual([false, 'closed']);
+  });
+});
+
+describe('a stream on a link that is stuck', () => {
+  it.each([500, 1700, 3000])('ends once, the stop taking %i ms', async (ms) => {
+    const { device, writeChar } = sensor(900);
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    (v as unknown as { _mode: string })._mode = 'streaming';
+    let told = 0;
+    v.on('streaming', () => told++);
+    writeChar.writeValue = () => new Promise((done) => setTimeout(done, ms));
+    void v.disconnect();
+    await pass(10_000);
+    expect(told).toBe(1);
+  });
+
+  it('is closed whatever a handler throws', async () => {
+    const { device, up, writeChar } = sensor();
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    (v as unknown as { _mode: string })._mode = 'streaming';
+    v.on('streaming', () => {
+      throw new Error("the handler's own");
+    });
+    writeChar.writeValue = () => new Promise(() => {});
+    const off = watch(v.disconnect());
+    await pass(10_000);
+    expect(off()).toBe('done');
+    expect(up()).toBe(false);
+  });
+});
+
 describe("disconnect() from a 'disconnected' handler", () => {
   it.each(['USB', 'Bluetooth'])('does not end the switch to %s that it is told of', async (to) => {
     const [ble, usb] = [sensor(), usbPort()];
@@ -459,7 +806,7 @@ describe("disconnect() from a 'disconnected' handler", () => {
     const again = watch(to === 'USB' ? serial() : bluetooth());
     await pass(5000);
     expect(again()).toBe('done');
-    expect(v.events).toEqual(['connected', 'disconnected', 'disconnected', 'connected']);
+    expect(v.events).toEqual(['connected', 'disconnected', 'connected']);
   });
 
   it('ends a connection that the handler has begun', async () => {
@@ -532,6 +879,102 @@ describe('an injected transport that is slow to close', () => {
   });
 });
 
+describe('an injected transport that does not close as it should', () => {
+  const badly = {
+    throws: () => {
+      throw new Error('closed already');
+    },
+    'returns nothing': () => undefined as unknown as Promise<void>,
+    rejects: () => Promise.reject(new Error('closed already')),
+    'never ends': () => new Promise<void>(() => {}),
+  };
+  const ways = Object.keys(badly) as (keyof typeof badly)[];
+
+  it.each(ways)('(it %s) does not keep the client from another connection', async (how) => {
+    const bad = Object.assign(serial(), { disconnect: badly[how] });
+    const v = client();
+    watch(v.connect({ transport: bad }));
+    await pass(1000);
+    void v.disconnect();
+    const next = watch(v.connect({ transport: serial() }));
+    await pass(5000);
+    expect(next()).toBe('done');
+    expect(v.events).toEqual(['connected', 'disconnected', 'connected']);
+  });
+
+  it.each(ways)('(it %s) nor does a try of it that failed', async (how) => {
+    const bad = Object.assign(serial(), {
+      connect: () => Promise.reject(new Error('not in range')),
+      disconnect: badly[how],
+    });
+    const v = new VerisenseBleDevice({ debug: false, transport: bad });
+    const first = watch(v.connectWithRetry({ maxRetries: 1 }));
+    await pass(5000);
+    expect(first()).toBe('not in range');
+    const next = watch(v.connect({ transport: serial() }));
+    await pass(5000);
+    expect(next()).toBe('done');
+  });
+
+  it.each(ways)('(it %s) nor one that was replaced as it opened', async (how) => {
+    const bad = Object.assign(serial(), {
+      connect: () => new Promise<void>((done) => setTimeout(done, 500)),
+      disconnect: badly[how],
+    });
+    const { device, up } = sensor();
+    const v = client();
+    const first = watch(v.connect({ transport: bad }));
+    await pass(100);
+    const next = watch(v.connectWithRetry({ device }));
+    await pass(5000);
+    expect(first()).toMatch(CANCELLED);
+    expect(next()).toBe('done');
+    expect(up()).toBe(true);
+  });
+});
+
+describe('connectSerial()', () => {
+  it('does not open its port where disconnect() comes as it closes the last link', async () => {
+    const { device, up } = sensor(400);
+    const usb = usbPort();
+    const open = vi.spyOn(usb.port, 'open');
+    const v = client();
+    watch(v.connectWithRetry({ device }));
+    await pass(1000);
+    const next = watch(v.connectSerial({ port: usb.port }));
+    await pass(100);
+    void v.disconnect();
+    await pass(5000);
+    expect(next()).toMatch(CANCELLED);
+    expect(open).not.toHaveBeenCalled();
+    expect(up()).toBe(false);
+  });
+
+  it('waits for a try that failed to be closed', async () => {
+    let closed = false;
+    const slow = Object.assign(serial(), {
+      connect: () => Promise.reject(new Error('not in range')),
+      disconnect: async () => {
+        await new Promise((done) => setTimeout(done, 1500));
+        closed = true;
+      },
+    });
+    const v = new VerisenseBleDevice({ debug: false, transport: slow });
+    watch(v.connectWithRetry({ maxRetries: 1 }));
+    await pass(100);
+    const usb = Object.assign(serial(), { closedFirst: false });
+    const open = usb.connect.bind(usb);
+    usb.connect = () => {
+      usb.closedFirst = closed;
+      return open();
+    };
+    const next = watch(v.connectSerial({ transport: usb }));
+    await pass(5000);
+    expect(next()).toBe('done');
+    expect(usb.closedFirst).toBe(true);
+  });
+});
+
 describe('one Bluetooth transport', () => {
   const over = (device: BluetoothDevice) =>
     new WebBluetoothTransport({
@@ -554,6 +997,39 @@ describe('one Bluetooth transport', () => {
     expect(written()).toBe('done');
     drop();
     expect(drops).toBe(1);
+  });
+
+  it('has its link though another came after it, and was given up on as it waited', async () => {
+    const { device, up } = sensor(400);
+    const [last, one, two] = [over(device), over(device), over(device)];
+    watch(last.connect());
+    await pass(1000);
+    void last.disconnect();
+    const connected = watch(one.connect());
+    watch(two.connect());
+    void two.disconnect();
+    await pass(10_000);
+    expect(connected()).toBe('done');
+    expect(one.overtaken).toBe(false);
+    void one.disconnect();
+    await pass(1000);
+    expect(up()).toBe(false);
+  });
+
+  it('does not close, as it is given up on, the link that it waits to be closed', async () => {
+    const { device } = sensor(900);
+    const [last, next] = [over(device), over(device)];
+    watch(last.connect());
+    await pass(1000);
+    const close = vi.spyOn(device.gatt!, 'disconnect');
+    void last.disconnect();
+    watch(next.connect());
+    await pass(100);
+    void next.disconnect();
+    await pass(100);
+    expect(close).not.toHaveBeenCalled();
+    await pass(5000);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it.each([0, 40])(
@@ -598,14 +1074,15 @@ describe('a try that waits for the last link to end', () => {
     'makes no connection once another has come and gone, in %i ms',
     async (ms) => {
       const { device, drop, up } = sensor(0, 1);
-      const v = client();
+      const [v, other] = [client(), client()];
       watch(v.connectWithRetry({ device }));
       await pass(650);
       drop({ held: true });
       await pass(1);
       watch(v.connectWithRetry({ device }));
+      watch(other.connectWithRetry({ device }));
       await pass(ms);
-      void v.disconnect();
+      void other.disconnect();
       await pass(100_000);
       expect(up()).toBe(false);
     },

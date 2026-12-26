@@ -1,16 +1,15 @@
 import { toArrayBuffer } from '../arrayBuffer.js';
 import { atMost } from '../atMost.js';
 import {
-  beginTry,
   closeLink,
+  comeTo,
   connectGatt,
   letGo,
   linkClosing,
   linkDropped,
   linkGood,
-  triesOn,
+  type Turn,
   untilLinkEnds,
-  whenLetGo,
 } from './heldLink.js';
 import type {
   ShimmerTransport,
@@ -45,6 +44,8 @@ const STOP_NOTIFICATIONS_LIMIT_MS = 1000;
 /** One {@link WebBluetoothTransport.connect}, which a `disconnect()` ends. */
 interface Opening {
   ended: boolean;
+  /** False while the user chooses a device, or an earlier link is let go of or closed. */
+  begun: boolean;
   /** Whether a later try, through another transport, has begun to use the device. */
   overtaken(): boolean;
   end(): void;
@@ -59,6 +60,7 @@ function newOpening(): Opening {
   whenEnded.catch(() => {});
   return {
     ended: false,
+    begun: false,
     overtaken: () => false,
     whenEnded,
     end() {
@@ -174,8 +176,8 @@ export class WebBluetoothTransport implements ShimmerTransport {
   private _opening: Opening | null = null;
   /** Every connect() that is running: a second one does not end the first. */
   private readonly _openings = new Set<Opening>();
-  /** What {@link triesOn} the device was when the last connect() came to use it. */
-  private _comer = 0;
+  /** The last connect()'s, from when it has a device. */
+  private _turn: Turn | null = null;
   /** The link was lost, or the last `connect()` left it to be let go of, or to a later
    * try: whatever connection the page has now is not this transport's to close. */
   private _linkGivenUp = false;
@@ -271,10 +273,15 @@ export class WebBluetoothTransport implements ShimmerTransport {
     }
 
     const device = this._device;
-    const free = whenLetGo(device);
-    this._comer = triesOn(device);
-    await Promise.race([opening.whenEnded, free]);
-    const isLatestTry = beginTry(device);
+    const turn = (this._turn = comeTo(device));
+    try {
+      await Promise.race([opening.whenEnded, turn.whenFree]);
+    } catch (e) {
+      turn.leave();
+      throw e;
+    }
+    const isLatestTry = turn.begin();
+    opening.begun = true;
     opening.overtaken = () => !isLatestTry();
     this._linkGivenUp = false;
     this._service = null;
@@ -447,7 +454,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
 
   /** Whether another connection to the device has come since this one's, through any transport. */
   get overtaken(): boolean {
-    return this._device !== null && triesOn(this._device) !== this._comer;
+    return this._turn?.overtaken() ?? false;
   }
 
   /** Close the link. That takes some milliseconds, or up to 1 s where the link is stuck. */
@@ -461,8 +468,10 @@ export class WebBluetoothTransport implements ShimmerTransport {
     const opening = this._opening;
     this._openings.forEach((o) => o.end());
     // Nor is a link this transport's to close where a later try began before it was up,
-    // or its notifications to stop: Chrome gives both tries the same characteristic.
-    const isOurs = () => !this._linkGivenUp && !opening?.overtaken();
+    // or its notifications to stop: Chrome gives both tries the same characteristic. And
+    // one that waits to begin has no link: any there is may be one that is being let go of.
+    const hasNone = this._opening?.begun === false && !this._server;
+    const isOurs = () => !hasNone && !this._linkGivenUp && !opening?.overtaken();
     try {
       const chars = [this._notifyChar, this._rxFlowChar].filter((c) => c !== null);
       let closing = false;
@@ -472,7 +481,7 @@ export class WebBluetoothTransport implements ShimmerTransport {
         }
       };
       // Closing the link ends one that is stuck.
-      if (chars.length) await atMost(stop(), STOP_NOTIFICATIONS_LIMIT_MS);
+      if (chars.length) await atMost(stop, STOP_NOTIFICATIONS_LIMIT_MS);
       closing = true;
       this._notifyChar?.removeEventListener(
         'characteristicvaluechanged',

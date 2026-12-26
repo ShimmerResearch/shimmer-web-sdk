@@ -113,13 +113,16 @@ const REFUSED_SOON_MS = 2000;
 
 const refusedSoon = new WeakSet<object>();
 
-const TAKEN_OVER = 'A later connect() to the device has taken over';
+/** What a try fails with where a later one has the device. */
+const takenOver = (): Error => new Error('A later connect() to the device has taken over');
 
 interface DeviceLink {
-  /** Counts the tries that have come to use the device, those still waiting among them. */
+  /** Counts the tries that have come to use the device: see {@link comeTo}. */
   comers: number;
-  /** Counts the tries that have begun to use the device. */
-  tries: number;
+  /** Those that still wait to begin, by their number. */
+  waiting: Set<number>;
+  /** The latest that has begun, by its number. */
+  begun: number;
   lettingGo: Promise<void> | null;
   /** While a link is being closed: see {@link linkClosing}. */
   closing: Promise<void> | null;
@@ -143,7 +146,8 @@ function linkOf(device: BluetoothDevice): DeviceLink {
   if (!link) {
     link = {
       comers: 0,
-      tries: 0,
+      waiting: new Set(),
+      begun: 0,
       lettingGo: null,
       closing: null,
       dropped: false,
@@ -167,19 +171,44 @@ function onWindows(): boolean {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * For a try that has come to use `device`, and is counted by {@link triesOn}. Resolves
- * once nothing is being let go of or closed on it: at once if nothing is. The link can
- * still be up then: see {@link untilLinkEnds}.
- */
-export function whenLetGo(device: BluetoothDevice): Promise<void> {
+/** A try's turn at a device. A later try has the device, whichever begins first. */
+export interface Turn {
+  /**
+   * Resolves once nothing is being let go of or closed on the device: at once if nothing is.
+   * The link can still be up then: see {@link untilLinkEnds}.
+   */
+  readonly whenFree: Promise<void>;
+  /**
+   * Say that the try is about to connect, once {@link whenFree} has resolved. The function
+   * returned says whether it is still the latest, so that one given up on does not close the
+   * link of the one after it.
+   */
+  begin(): () => boolean;
+  /** Say that the try was given up on. One that never began then counts for nothing. */
+  leave(): void;
+  /** Whether a later try has come, and has begun or still waits to. */
+  overtaken(): boolean;
+}
+
+/** For a try that is to use `device`. */
+export function comeTo(device: BluetoothDevice): Turn {
   const link = linkOf(device);
-  link.comers++;
+  const n = ++link.comers;
+  link.waiting.add(n);
   const free = (): Promise<void> =>
     link.lettingGo || link.closing
       ? Promise.all([link.lettingGo, link.closing]).then(free)
       : Promise.resolve();
-  return free();
+  return {
+    whenFree: free(),
+    begin() {
+      link.waiting.delete(n);
+      link.begun = Math.max(link.begun, n);
+      return () => link.begun === n;
+    },
+    leave: () => void link.waiting.delete(n),
+    overtaken: () => Math.max(link.begun, ...link.waiting) > n,
+  };
 }
 
 /**
@@ -216,22 +245,6 @@ async function openGatt(
       refusedSoon.add(e);
     throw e;
   }
-}
-
-/**
- * Say that a try is about to connect to `device`, once {@link whenLetGo} has
- * resolved. The function returned says whether it is still the latest, so that
- * one given up on does not close the link of the one after it.
- */
-export function beginTry(device: BluetoothDevice): () => boolean {
-  const link = linkOf(device);
-  const n = ++link.tries;
-  return () => link.tries === n;
-}
-
-/** How many tries have come to use `device`: more than before if another has since. */
-export function triesOn(device: BluetoothDevice): number {
-  return linkOf(device).comers;
 }
 
 /** Say that a link to `device` which was up has dropped, the host not having closed it. */
@@ -285,7 +298,7 @@ export function closeLink(device: BluetoothDevice, ending: 'let go' | 'closed' =
  * drop. It failed within 7 ms of a drop, 57 times of 57. After the page's own
  * disconnect it was still pending 0.7 s later, 88 times of 88, until the link ended.
  *
- * @param isLatestTry what {@link beginTry} returned
+ * @param isLatestTry what {@link Turn.begin} returned
  * @param cancelled rejects if the try is given up on
  */
 export async function untilLinkEnds(
@@ -308,7 +321,7 @@ export async function untilLinkEnds(
   const endingIfClosed = () => (link.ending === 'let go' && !link.opened ? 'let go' : 'closed');
   for (;;) {
     // One can have come, and gone again, in the pause before this.
-    if (!isLatestTry()) throw new Error(TAKEN_OVER);
+    if (!isLatestTry()) throw takenOver();
     const had = gatt.connected;
     const asked = Date.now();
     try {
@@ -370,7 +383,7 @@ export async function untilLinkEnds(
       timers.forEach(clearTimeout);
       device.removeEventListener('gattserverdisconnected', onDisconnected);
     }
-    if (!isLatestTry()) throw new Error(TAKEN_OVER);
+    if (!isLatestTry()) throw takenOver();
     if (outcome === 'closed by the page') {
       link.ending = endingIfClosed();
       throw new Error('The device was disconnected while it was connecting');
@@ -412,7 +425,7 @@ export async function untilLinkEnds(
  * only a reason to look for its services for less time. Where the page is connected
  * already, by an earlier try, that one's connection is the one meant.
  *
- * @param isLatestTry what {@link beginTry} returned
+ * @param isLatestTry what {@link Turn.begin} returned
  */
 export async function connectGatt(
   device: BluetoothDevice,
@@ -431,7 +444,7 @@ export async function connectGatt(
 /**
  * Close a connection whose services were not found, whether it dropped or is
  * still up, and on Windows have it let go of. Not waited for by the try that
- * failed: the next one waits, with {@link whenLetGo} and {@link untilLinkEnds}. It
+ * failed: the next one waits, with {@link comeTo} and {@link untilLinkEnds}. It
  * runs with no other try to come as well, because a device that is held cannot be
  * found again.
  *
@@ -450,14 +463,14 @@ export function letGo(device: BluetoothDevice): void {
   }
   link.opened = false;
   link.lettingGo ??= (async () => {
-    const { tries } = link;
+    const { begun } = link;
     // One that connects late is closed too, unless a later try has come to use it.
     const closed = (async () => {
-      for (let n = 0; n < LET_GO_TRIES && !gatt.connected && link.tries === tries; n++) {
+      for (let n = 0; n < LET_GO_TRIES && !gatt.connected && link.begun === begun; n++) {
         await gatt.connect();
         await sleep(HOLD_MS);
       }
-      if (link.tries === tries) closeLink(device, 'let go');
+      if (link.begun === begun) closeLink(device, 'let go');
     })().catch(() => {});
     await Promise.race([closed, sleep(LET_GO_CONNECT_MS)]);
     link.lettingGo = null;

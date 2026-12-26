@@ -40,9 +40,9 @@ export const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 /** A Verisense's USB port, in the states that Web Serial gives one: it cannot be opened unless
  * it is closed, nor closed unless it is open. */
-export function usbPort({ openMs = 100, closeMs = 5 } = {}) {
+export function usbPort({ openMs = 100, closeMs = 5, signalMs = 0 } = {}) {
   const invalid = (why: string) => Object.assign(new Error(why), { name: 'InvalidStateError' });
-  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const wait = (ms: number) => new Promise((done) => ms < Infinity && setTimeout(done, ms));
   let state: 'closed' | 'opening' | 'open' | 'closing' = 'closed';
   let received: ReadableStreamDefaultController<Uint8Array> | null = null;
   const port = {
@@ -69,7 +69,9 @@ export function usbPort({ openMs = 100, closeMs = 5 } = {}) {
       state = 'closed';
       port.readable = port.writable = null;
     },
-    async setSignals() {},
+    async setSignals() {
+      if (signalMs) await wait(signalMs);
+    },
   };
   return {
     port: port as unknown as SerialPort,

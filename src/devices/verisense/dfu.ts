@@ -18,13 +18,7 @@
  * reported through an `onStatus` callback; no DOM access happens here.
  */
 
-import {
-  beginTry,
-  closeLink,
-  letGo,
-  untilLinkEnds,
-  whenLetGo,
-} from '../../core/transport/heldLink.js';
+import { closeLink, comeTo, letGo, untilLinkEnds } from '../../core/transport/heldLink.js';
 
 /**
  * Transient connection/BLE-stack errors worth retrying. "unknown reason"
@@ -355,8 +349,9 @@ export async function updateVerisenseDfuImageWithRetry(
   const totalAttempts = normalizeAttempts(options.attempts);
   const retryDelayMs = options.retryDelayMs ?? VERISENSE_DFU_RETRY_DELAY_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
-    await whenLetGo(device);
-    const isLatestTry = beginTry(device);
+    const turn = comeTo(device);
+    await turn.whenFree;
+    const isLatestTry = turn.begin();
     try {
       await untilLinkEnds(device, isLatestTry);
       await dfu.update(device, image.initData, image.imageData);
@@ -398,8 +393,9 @@ export async function setVerisenseDfuModeWithRetry(
   const retryDelayMs = options.retryDelayMs ?? VERISENSE_DFU_RETRY_DELAY_MS;
   const timeoutMs = options.setDfuModeTimeoutMs ?? VERISENSE_DFU_SET_MODE_TIMEOUT_MS;
   for (let attemptsRemaining = totalAttempts; ; attemptsRemaining--) {
-    await whenLetGo(device);
-    const isLatestTry = beginTry(device);
+    const turn = comeTo(device);
+    await turn.whenFree;
+    const isLatestTry = turn.begin();
     try {
       await untilLinkEnds(device, isLatestTry);
       const result = await promiseWithTimeout(dfu.setDfuMode(device), timeoutMs, 'Enter DFU mode');

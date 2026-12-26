@@ -79,7 +79,7 @@ import { isVerisenseSecondGenerationHardware } from './hardwareModels.js';
 import { VERISENSE_DEFAULT_CALIBRATION_WARNING } from './calibrationDefaults.js';
 import { toArrayBuffer } from '../../core/arrayBuffer.js';
 import { atMost } from '../../core/atMost.js';
-import { closeLink, linkClosing, triesOn, wasRefusedSoon } from '../../core/transport/heldLink.js';
+import { closeLink, linkClosing, wasRefusedSoon } from '../../core/transport/heldLink.js';
 import { WebBluetoothTransport } from '../../core/transport/WebBluetoothTransport.js';
 import { WebSerialTransport } from '../../core/transport/WebSerialTransport.js';
 import type { ShimmerTransport, Unsubscribe } from '../../core/transport/types.js';
@@ -144,6 +144,12 @@ const STOP_STREAM_LIMIT_MS = 1000;
 /** How long a new connection waits for a transport to close. WebBluetoothTransport takes up to
  * 1 s, and WebSerialTransport 2 s with a port that is still opening. */
 const CLOSE_LIMIT_MS = 3000;
+/**
+ * How many promise steps an application has to answer that its link is closed: see
+ * {@link VerisenseBleDevice._tell}. Each `await` between the client and the application's handler
+ * takes one to three. Not a timer, which a page in the background gets a second late or more.
+ */
+const TIDYING_STEPS = 50;
 
 /**
  * How long a stream's start and a write of the operational configuration wait
@@ -166,6 +172,11 @@ function msblAscii(img: Uint8Array, off: number, len: number): string {
   }
   return s;
 }
+
+/** Whether a later connection, another client's or a DFU among them, has come to use the device
+ * that `transport` does. */
+const isOvertaken = (transport: ShimmerTransport | null): boolean =>
+  transport instanceof WebBluetoothTransport && transport.overtaken;
 
 // ---------------------------------------------------------------------------
 // VerisenseBleDevice
@@ -238,9 +249,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   tx: BluetoothRemoteGATTCharacteristic | null = null;
   rx: BluetoothRemoteGATTCharacteristic | null = null;
   port: SerialPort | null = null;
-  // The transport that is still opening its link: a drop now fails connect(), which
-  // is what reports it.
-  private _transportOpening: ShimmerTransport | null = null;
+  // The transports that are still opening their link, replaced ones among them. A drop
+  // then fails connect(), which is what reports it.
+  private readonly _opening = new Set<ShimmerTransport>();
 
   // Protocol state
   private _mode: DeviceMode = 'idle';
@@ -259,12 +270,14 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   private _bootstrapRequestTimeoutOverride: { ms: number } | null = null;
   // While the link is being closed. A new connection waits for it: see _closeLink().
   private _linkClosing: Promise<void> | null = null;
-  // Changes when a link begins and when it ends.
+  // Changes when a link begins and when it ends, or its stream is given up on.
   private _linkNumber = 0;
   // Counts the calls that connect or disconnect: see _beginCall().
   private _calls = 0;
-  // The latest call, while `disconnected` is emitted for a link that was closed.
-  private _endToldIn: number | null = null;
+  // While the application hears that its link is closed: how many times at once, and which was
+  // the latest call then. See _tell().
+  private _telling = 0;
+  private _toldIn = 0;
   private _isSecondGenerationHw = false;
 
   // Live stream statistics (throughput / packet-loss). Reset on stream start.
@@ -439,7 +452,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
    * where it is being closed already. */
   private async _makeWay(there: boolean): Promise<void> {
     // No `disconnected` for one that was never `connected`.
-    const quiet = this._transportOpening !== null && this._transportOpening === this._transport;
+    const quiet = this._isOpening();
     // Whatever a `disconnected` handler throws.
     if (there && !this._linkClosing) void this._closeLink({}, quiet).catch(() => {});
     while (this._linkClosing) await this._linkClosing;
@@ -454,15 +467,19 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     isLatest: () => boolean,
     announce: () => void,
   ): Promise<true> {
+    for (const other of this._opening) {
+      if (this._isReplacedBy(other, transport)) void this._shut(other);
+    }
     this._wireTransport(transport);
-    this._transportOpening = transport;
+    this._opening.add(transport);
     try {
       try {
         await transport.connect();
       } finally {
-        if (this._transportOpening === transport) this._transportOpening = null;
+        this._opening.delete(transport);
       }
       if (!isLatest()) throw new Error(CONNECT_CANCELLED_MESSAGE);
+      this._toldIn = 0; // a disconnect() from now on means this link
       this._mirrorTransportHandles();
       announce();
       await this._bootstrapConfigsAfterConnect();
@@ -479,11 +496,30 @@ export class VerisenseBleDevice extends BaseShimmerClient {
    * one or another client has come to use the device: the link is theirs then.
    */
   private async _cancelled(transport: ShimmerTransport | null, cause: unknown): Promise<Error> {
-    const inUse =
-      transport === this._transport ||
-      (transport instanceof WebBluetoothTransport && transport.overtaken);
-    if (transport && !inUse) await atMost(transport.disconnect(), CLOSE_LIMIT_MS);
+    const inUse = transport === this._transport || isOvertaken(transport);
+    if (transport && !inUse) await this._shut(transport);
     return new Error(CONNECT_CANCELLED_MESSAGE, { cause });
+  }
+
+  /** Whether the client's transport is still opening its link. */
+  private _isOpening(): boolean {
+    return this._transport !== null && this._opening.has(this._transport);
+  }
+
+  /**
+   * Whether `other`, which is still opening its link, is to stop now that `transport` begins.
+   * Not where both are to one sensor, or can be while the user has yet to choose it: they
+   * share the link, and to close it would cut a pairing short. One that is not over
+   * Bluetooth closes its link once it has opened: see {@link _cancelled}.
+   */
+  private _isReplacedBy(other: ShimmerTransport, transport: ShimmerTransport): boolean {
+    if (other === transport || !(other instanceof WebBluetoothTransport)) return false;
+    if (!(transport instanceof WebBluetoothTransport)) return true;
+    return transport.device !== null && transport.device !== other.device;
+  }
+
+  private _shut(transport: ShimmerTransport): Promise<void> {
+    return atMost(() => transport.disconnect(), CLOSE_LIMIT_MS);
   }
 
   /** Subscribe to a transport's notify/disconnect streams. */
@@ -492,9 +528,11 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     // over from the last one, never told its link went, would otherwise refuse
     // every request on this one, the bootstrap's included (DEV-1513).
     const replaced = new Error('The link was replaced by a new connection');
-    this._endCapture?.(replaced, true);
-    if (this._sync) this._abortSync(replaced);
-    this._rejectPending(replaced);
+    this._endAll(() => {
+      this._endCapture?.(replaced, true);
+      if (this._sync) this._abortSync(replaced);
+      this._rejectPending(replaced);
+    });
     this._mode = 'idle';
     this._transport = transport;
     this._linkNumber++;
@@ -537,7 +575,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     this._endCapture?.(reason ?? new Error('Disconnected'), true);
     if (this._pending?.endsWithLink) this._rejectPending(reason ?? new Error('Disconnected'));
     this._transportKind = null;
-    if (this._transportOpening && this._transportOpening === this._transport) {
+    if (this._isOpening()) {
       // A link lost before it opened is not a fault for either channel: no
       // `connected` was emitted for it, and a host that dropped the client on
       // `disconnected` would miss the link that connectWithRetry() then opens
@@ -644,7 +682,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
     if (transport) {
       const { release } = this._holdConnections();
-      await atMost(transport.disconnect(), CLOSE_LIMIT_MS);
+      await this._shut(transport);
       release();
     }
     await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, retrySettleMs)));
@@ -736,8 +774,6 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         if (!connectOpts.device && this._transport instanceof WebBluetoothTransport) {
           connectOpts.device = this._transport.device;
         }
-        const { device } = connectOpts;
-        const tries = device ? triesOn(device) : 0;
 
         const msg = e instanceof Error ? e.message : String(e);
         const isRequestTimeout = /request timeout/i.test(msg);
@@ -809,7 +845,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
 
         await this._cleanupFailedBleConnectAttempt(retrySettleMs);
         // Another client, or a DFU, has come to use the device: it is left to that one.
-        if (!stopped() && device && triesOn(device) !== tries) throw e;
+        if (!stopped() && isOvertaken(used.transport)) throw e;
       } finally {
         if (this._bootstrapRequestTimeoutOverride === override) {
           this._bootstrapRequestTimeoutOverride = null;
@@ -851,7 +887,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
     const there =
       (this._transportKind === 'ble' && !!this.device?.gatt?.connected) ||
       // One that is still opening has the port too.
-      (this._transportKind === 'serial' && (this.port !== null || this._transportOpening !== null));
+      (this._transportKind === 'serial' && (this.port !== null || this._isOpening()));
     if (there || this._linkClosing) await this._makeWay(there);
     if (!isLatest()) throw new Error(CONNECT_CANCELLED_MESSAGE);
 
@@ -879,11 +915,44 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   }
 
   override async disconnect(opts: { reason?: string } = {}): Promise<boolean> {
-    // Ends a connection that is being made, and a connectWithRetry() with it. Not the one that
-    // a `disconnected` handler is told of the last link's end for: the handler is tidying up.
-    if (this._endToldIn !== this._calls) this._beginCall();
+    if (this._telling > 0 && this._toldIn === this._calls) {
+      // The application tidies up after a link that is being closed, for a new connection
+      // perhaps. It does not mean that one.
+      await this._linkClosing;
+      return true;
+    }
+    // Ends a connection that is being made, and a connectWithRetry() with it.
+    this._beginCall();
     await this._closeLink(opts);
     return true;
+  }
+
+  /**
+   * Runs `work`, which tells the application that its link is closed: by an event, or by failing
+   * what it had asked for. A disconnect() that comes in answer, in `work` or in the promise
+   * steps after it, is only its tidying up, unless another connection is up by then.
+   */
+  private _tell(work: () => void): void {
+    this._toldIn = this._calls;
+    // From the next step, before any of what waits for what fails. Not at once: the present
+    // caller may go on to call disconnect() itself, and mean it.
+    void (async () => {
+      await null;
+      this._telling++;
+      for (let step = 0; step < TIDYING_STEPS; step++) await null;
+      this._telling--;
+    })();
+    this._telling++;
+    try {
+      work();
+    } finally {
+      this._telling--;
+    }
+  }
+
+  /** Runs `end`, which fails whatever the application has asked for: see {@link _tell}. */
+  private _endAll(end: () => void): void {
+    if (this._sync || this._endCapture || this._pending) this._tell(end);
   }
 
   /**
@@ -901,24 +970,33 @@ export class VerisenseBleDevice extends BaseShimmerClient {
         if (this._transport instanceof WebBluetoothTransport && this._transport.device) {
           linkClosing(this._transport.device, held);
         }
-        await atMost(this.stopStreaming(), STOP_STREAM_LIMIT_MS);
-        if (this._isStreaming()) this._streamStopped();
-      }
-
-      if (this._sync) {
-        try {
-          this._abortSync(new Error(opts.reason ?? 'Disconnected'));
-        } catch {
-          /* ignore */
+        await atMost(() => this.stopStreaming(), STOP_STREAM_LIMIT_MS);
+        if (this._isStreaming()) {
+          this._linkNumber++; // the stop can still end, and has nothing more to do
+          try {
+            this._streamStopped();
+          } catch {
+            /* a handler's, as where the stop ends in time */
+          }
         }
       }
 
-      // A test report or throughput test cannot go on without the link, and a
-      // request still waiting for its reply will not get one: end them now
-      // rather than leave their callers to wait out their timeouts. The report
-      // sends its best-effort stop first, while the link is still open.
-      this._endCapture?.(new Error(opts.reason ?? 'Disconnected'), false);
-      this._rejectPending(new Error(opts.reason ?? 'Disconnected'));
+      this._endAll(() => {
+        if (this._sync) {
+          try {
+            this._abortSync(new Error(opts.reason ?? 'Disconnected'));
+          } catch {
+            /* ignore */
+          }
+        }
+
+        // A test report or throughput test cannot go on without the link, and a
+        // request still waiting for its reply will not get one: end them now
+        // rather than leave their callers to wait out their timeouts. The report
+        // sends its best-effort stop first, while the link is still open.
+        this._endCapture?.(new Error(opts.reason ?? 'Disconnected'), false);
+        this._rejectPending(new Error(opts.reason ?? 'Disconnected'));
+      });
 
       if (this._transportKind !== 'serial') {
         // Best-effort courtesy notification; swallow the rejection when the BLE
@@ -933,10 +1011,12 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       // 'disconnected' below (preserving the previous single emit).
       this._unwireTransport();
       const transport = this._transport;
+      // And those of connections that were replaced, but share its link.
+      const others = [...this._opening].filter((t) => t !== transport);
       const closed = (async () => {
-        await Promise.all([earlier, transport?.disconnect()]);
+        await Promise.all([earlier, ...others.map((t) => this._shut(t)), transport?.disconnect()]);
       })().catch(() => {});
-      await atMost(closed, CLOSE_LIMIT_MS);
+      await atMost(() => closed, CLOSE_LIMIT_MS);
 
       this._linkNumber++;
       this._transport = null;
@@ -946,14 +1026,7 @@ export class VerisenseBleDevice extends BaseShimmerClient {
       this.tx = this.rx = null;
       this.service = this.server = this.device = null;
 
-      if (!quiet) {
-        this._endToldIn = this._calls;
-        try {
-          this.emit('disconnected', { kind });
-        } finally {
-          this._endToldIn = null;
-        }
-      }
+      if (!quiet) this._tell(() => this.emit('disconnected', { kind }));
       release();
       await closed;
     } finally {
@@ -1007,7 +1080,9 @@ export class VerisenseBleDevice extends BaseShimmerClient {
   private _streamStopped(): void {
     this._mode = 'idle';
     this._resetAssembler();
-    this.emit('streaming', { on: false });
+    const tell = () => this.emit('streaming', { on: false });
+    if (this._linkClosing) this._tell(tell);
+    else tell();
   }
 
   // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import {
   type SecureDfuLike,
 } from '../../src/devices/verisense/dfu.js';
 import { buildMessage } from '../../src/devices/verisense/protocol.js';
+import { linkClosing } from '../../src/core/transport/heldLink.js';
 import { fakeChromeOnWindows, runOn } from '../core/fakeChromeOnWindows.js';
 import { ERASED, pass, verisense, watch } from './fakeVerisense.js';
 
@@ -768,4 +769,26 @@ describe('the DFU helpers, when a later connect() has taken over', () => {
       expect(device.gatt!.connected).toBe(true);
     },
   );
+});
+
+describe('the DFU helpers, on a device whose link a client is still closing (DEV-1878)', () => {
+  const image = { initData: new ArrayBuffer(1), imageData: new ArrayBuffer(1) };
+  it.each(['setDfuMode', 'update'] as const)('wait for that before %s()', async (step) => {
+    const { device } = fakeChromeOnWindows({ drops: 0 });
+    let closed!: () => void;
+    linkClosing(device, new Promise<void>((resolve) => (closed = resolve)));
+    const dfu = { setDfuMode: vi.fn(async () => null), update: vi.fn(async () => {}) };
+    const lib = dfu as unknown as SecureDfuLike;
+    const work = watch(
+      step === 'setDfuMode'
+        ? setVerisenseDfuModeWithRetry(lib, device)
+        : updateVerisenseDfuImageWithRetry(lib, device, image as never),
+    );
+    await pass(500);
+    expect(dfu[step]).not.toHaveBeenCalled();
+    closed();
+    await pass(10_000);
+    expect(dfu[step]).toHaveBeenCalledTimes(1);
+    expect(work()).toBe('done');
+  });
 });

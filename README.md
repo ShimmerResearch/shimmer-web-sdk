@@ -183,8 +183,9 @@ rejected `connect()` reports it.
 
 Of the calls that connect or disconnect one client, the latest counts. It ends a
 connection that is still being made, which fails with "Connect cancelled", and a
-connection begun while a `disconnect()` runs waits for that first. Call
-`disconnect()` before you connect to another sensor: the first one's link stays
+connection begun while a `disconnect()` runs waits for that first. Going from
+USB to Bluetooth or back closes the last link by itself. Before you connect to
+another sensor over Bluetooth, call `disconnect()`: the first one's link stays
 open otherwise.
 
 `startStreaming()` and `writeOperationalConfig()` can take a few seconds. The

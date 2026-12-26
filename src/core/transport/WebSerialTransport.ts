@@ -14,6 +14,53 @@ import { consensysSerialControlLines, type SerialControlLines } from './serialCo
 
 /** How long `disconnect()` waits for a port that is still opening, to close it. */
 const OPENING_LIMIT_MS = 1000;
+/** How long a connect() waits for a port that a `disconnect()` closes. It takes some 10 ms, and
+ * up to 1 s more where something still reads from it. */
+const CLOSING_LIMIT_MS = 3000;
+
+/** One {@link WebSerialTransport.connect}, which a `disconnect()` ends. */
+interface Opening {
+  ended: boolean;
+  end(): void;
+  readonly whenEnded: Promise<void>;
+  /** Resolves once it is over, and the port closed if it was ended. */
+  over: Promise<void>;
+}
+
+function newOpening(): Opening {
+  let resolve!: () => void;
+  const whenEnded = new Promise<void>((r) => (resolve = r));
+  return {
+    ended: false,
+    end() {
+      this.ended = true;
+      resolve();
+    },
+    whenEnded,
+    over: Promise.resolve(),
+  };
+}
+
+const endedWhileOpening = () => new Error('The serial port was closed while it was opening');
+
+/** The ports being closed, or still opening for a connect() that was ended: none of them can
+ * be opened before that is over. */
+const closings = new WeakMap<SerialPort, Promise<void>>();
+
+function portClosing(port: SerialPort, ...over: (Promise<void> | undefined)[]): void {
+  closings.set(
+    port,
+    Promise.all([closings.get(port), ...over]).then(() => {}),
+  );
+}
+
+async function closePort(port: SerialPort): Promise<void> {
+  try {
+    await (port as unknown as { close(): Promise<void> }).close();
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Constructor options for {@link WebSerialTransport}. */
 export interface WebSerialTransportOptions {
@@ -128,8 +175,8 @@ export class WebSerialTransport implements ShimmerTransport {
   private _abort: AbortController | null = null;
   private _reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private _readLoopTask: Promise<void> | null = null;
-  /** While the port opens: `ended` by disconnect(), and `over` once it is open, or closed again. */
-  private _opening: { ended: boolean; over: Promise<void> } | null = null;
+  /** The `connect()` now running, if any. */
+  private _opening: Opening | null = null;
 
   private readonly _notifyCbs = new Set<(data: Uint8Array) => void>();
   private readonly _disconnectCbs = new Set<(reason?: Error) => void>();
@@ -194,6 +241,18 @@ export class WebSerialTransport implements ShimmerTransport {
   }
 
   async connect(): Promise<void> {
+    const opening = newOpening();
+    this._opening = opening;
+    const opened = this._open(opening);
+    opening.over = opened.catch(() => {});
+    try {
+      await opened;
+    } finally {
+      if (this._opening === opening) this._opening = null;
+    }
+  }
+
+  private async _open(opening: Opening): Promise<void> {
     /*
      * Snapshot before the guard rather than testing `navigator` directly: with no
      * global navigator at all (Node, React Native) `'serial' in navigator` throws
@@ -232,8 +291,18 @@ export class WebSerialTransport implements ShimmerTransport {
       }
       this._port = await serial.requestPort(Object.keys(request).length ? request : undefined);
     }
+    const port = this._port;
 
-    await this._open(this._port);
+    await Promise.race([closings.get(port), opening.whenEnded]);
+    if (opening.ended) throw endedWhileOpening();
+    await this._openWithTimeout(port);
+    const closeIfEnded = async () => {
+      if (!opening.ended) return;
+      await closePort(port);
+      throw endedWhileOpening();
+    };
+    // Before the control lines are set: on a dock they are wired to the sensor's reset.
+    await closeIfEnded();
 
     // Set DTR/RTS now that the port is open, as Consensys opens this kind of
     // port unless the caller said otherwise (DEV-1636): RTS on; DTR off on an
@@ -243,33 +312,17 @@ export class WebSerialTransport implements ShimmerTransport {
     const signals = { ...consensysSerialControlLines(this._portInfo()), ...this._signals };
     try {
       await (
-        this._port as unknown as {
+        port as unknown as {
           setSignals?(s: SerialControlLines): Promise<void>;
         }
       ).setSignals?.(signals);
     } catch (e) {
       if (this._debug) console.warn('[WebSerialTransport] setSignals failed (continuing):', e);
     }
+    await closeIfEnded();
 
     this._abort = new AbortController();
     this._startReadLoop(this._abort.signal);
-  }
-
-  /** Opens the port, or closes it once it is open if disconnect() has come meanwhile. */
-  private async _open(port: SerialPort): Promise<void> {
-    const opening = { ended: false, over: Promise.resolve() };
-    const opened = this._openWithTimeout().then(async () => {
-      if (!opening.ended) return;
-      await (port as unknown as { close(): Promise<void> }).close().catch(() => {});
-      throw new Error('The serial port was closed while it was opening');
-    });
-    opening.over = opened.catch(() => {});
-    this._opening = opening;
-    try {
-      await opened;
-    } finally {
-      if (this._opening === opening) this._opening = null;
-    }
   }
 
   /**
@@ -281,19 +334,17 @@ export class WebSerialTransport implements ShimmerTransport {
    * otherwise the OS keeps an orphaned handle and the next attempt fails with
    * "port already open" instead of the real reason.
    */
-  private async _openWithTimeout(): Promise<void> {
-    const port = this._port as unknown as {
-      open(o: SerialOptions): Promise<void>;
-      close(): Promise<void>;
-    };
-    const opening = port.open(this._openOptions);
-    if (this._openTimeoutMs <= 0) return opening;
-
+  private async _openWithTimeout(port: SerialPort): Promise<void> {
     let timedOut = false;
+    const opened = (port as unknown as { open(o: SerialOptions): Promise<void> }).open(
+      this._openOptions,
+    );
+    if (this._openTimeoutMs <= 0) return opened;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        opening,
+        opened,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
@@ -312,11 +363,11 @@ export class WebSerialTransport implements ShimmerTransport {
       if (timedOut) {
         // Never leave the late open unobserved (unhandled rejection) or the
         // port held open behind our back.
-        void opening.then(
-          () => port.close().catch(() => undefined),
+        void opened.then(
+          () => closePort(port),
           () => undefined,
         );
-        this._port = null;
+        if (this._port === port) this._port = null;
       }
     }
   }
@@ -333,12 +384,24 @@ export class WebSerialTransport implements ShimmerTransport {
   }
 
   async disconnect(reason = 'user'): Promise<void> {
-    if (this._opening) {
-      // A port cannot be closed before it has opened, so connect() closes it then. A
-      // Bluetooth serial port can take many seconds to open, which are not waited for.
-      this._opening.ended = true;
-      await atMost(this._opening.over, OPENING_LIMIT_MS);
+    const port = this._port;
+    const opening = this._opening;
+    opening?.end();
+    const closed = this._close(port ? opening : null, reason);
+    if (port) {
+      portClosing(
+        port,
+        opening?.over,
+        atMost(() => closed, CLOSING_LIMIT_MS),
+      );
     }
+    await closed;
+  }
+
+  private async _close(opening: Opening | null, reason: string): Promise<void> {
+    // A port cannot be closed before it has opened, so connect() closes it then. A
+    // Bluetooth serial port can take many seconds to open, which are not waited for.
+    if (opening) await atMost(() => opening.over, OPENING_LIMIT_MS);
 
     try {
       this._abort?.abort();
